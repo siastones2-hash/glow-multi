@@ -8768,7 +8768,8 @@ app.post('/api/charges', requireAuth, async (req, res) => {
       return res.json({ error: '관리자는 크레딧으로 주문하세요. 관리자 → 크레딧 요청을 이용해주세요.' });
     const { amount, note } = req.body;
     const amt = parseFloat(amount);
-    if (!amt || amt < 5000) return res.json({ error: '최소 ₩5,000 이상' });
+    const minCharge = (site && site.id === 'default') ? 50000 : 5000;
+    if (!amt || amt < minCharge) return res.json({ error: '최소 ₩' + minCharge.toLocaleString('ko-KR') + ' 이상' });
     const id = 'C' + Date.now();
     await query(`INSERT INTO charges(id,site_id,uid,uname,amount,note,status) VALUES($1,$2,$3,$4,$5,$6,$7)`,
       [id, req.siteId, user.id, user.name, amt, note || '', 'pending']);
