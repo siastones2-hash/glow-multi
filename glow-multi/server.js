@@ -6545,7 +6545,29 @@ async function pullPeakerrOrderSnapshot(order, apiKey, opts = {}) {
     currentOrder = freshR.rows[0] || currentOrder;
   }
   peakerrData = await enrichPeakerrStartCount(currentOrder, peakerrData);
-  return autoRefundOrder(currentOrder, peakerrData);
+  const result = await autoRefundOrder(currentOrder, peakerrData);
+  const freshR = await query(`SELECT * FROM orders WHERE id=$1`, [currentOrder.id]);
+  if (freshR.rows[0]) await repairFalseZeroRemains(freshR.rows[0]);
+  return result;
+}
+
+/** 처리중인데 remains=0으로 남아 전량 완료처럼 보이는 주문을 실제 조회수 기준으로 되돌린다 */
+async function repairFalseZeroRemains(order) {
+  if (!order?.id || order.status !== 'processing') return;
+  const qty = parseInt(order.qty || 0, 10) || 0;
+  const rem = parseInt(order.remains, 10);
+  if (!(qty > 0) || rem !== 0) return;
+  const start = parseInt(order.starts_count || 0, 10) || 0;
+  let current = null;
+  if ((order.pl === 'youtube' || /조회수/.test(order.sname || '')) && order.link) {
+    current = await fetchYoutubeViewCount(order.link);
+  }
+  const looksUndelivered = current != null && start > 0
+    ? current < start + Math.max(50, Math.floor(qty * 0.3))
+    : start <= 0;
+  if (!looksUndelivered) return;
+  await query(`UPDATE orders SET remains=$1 WHERE id=$2 AND status='processing'`, [qty, order.id]);
+  console.log(`✓ remains 보정: ${order.id} → ${qty}`);
 }
 
 async function findOrderForCancel(orderId, req) {
@@ -6734,10 +6756,20 @@ async function autoRefundOrder(order, peakerrData, opts = {}) {
   try {
     // Peakerr 상태 확인
     const status = (peakerrData.status || '').toLowerCase();
-    const remains = parseInt(peakerrData.remains ?? peakerrData.remains_count ?? 0, 10);
+    const rawRemains = peakerrData.remains ?? peakerrData.remains_count;
+    let remains = (rawRemains === undefined || rawRemains === null || rawRemains === '')
+      ? parseInt(order.remains ?? order.qty ?? 0, 10)
+      : parseInt(rawRemains, 10);
+    if (!Number.isFinite(remains) || remains < 0) remains = parseInt(order.qty || 0, 10) || 0;
     const peakStart = parsePeakerrStartCount(peakerrData);
     const prevStart = parseInt(order.starts_count || 0, 10);
     const startsCount = peakStart > 0 ? peakStart : prevStart;
+    // 아직 시작 전인데 remains가 비어 0으로 오면 전량 완료처럼 보이지 않게 한다
+    if (['pending', 'in progress', 'processing', 'awaiting'].includes(status)
+        && remains === 0 && startsCount <= 0 && parseInt(order.qty || 0, 10) > 0) {
+      const prevRem = parseInt(order.remains, 10);
+      remains = (Number.isFinite(prevRem) && prevRem > 0) ? prevRem : parseInt(order.qty, 10);
+    }
     
     let refundPercent = 0;
     let newStatus = order.status;

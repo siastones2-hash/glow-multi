@@ -4262,7 +4262,7 @@ async function loadOrders(){
     if(o.status === 'processing' || o.status === 'partial_refunded'){
       var qty = o.qty || 1;
       var rem = o.remains != null ? parseInt(o.remains,10) : qty;
-      if(!isFinite(rem) || (rem===0 && !(parseInt(o.starts_count||0,10)>0) && o.status==='processing')) rem = qty;
+      if(!isFinite(rem) || rem<0) rem = qty;
       var done = Math.max(0, qty - rem);
       var pct = Math.min(100, Math.round((done / qty) * 100));
       progressHtml = '<div style="margin-top:4px"><div style="background:#f0e8ff;border-radius:100px;height:4px;width:100%">'
