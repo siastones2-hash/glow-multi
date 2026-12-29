@@ -11207,15 +11207,28 @@ app.get('/api/super/yt-probe', requireSuperAdmin, async (req, res) => {
     const m = t.match(/"viewCount":"(\d+)"/);
     out.page = { status: r.status, len: t.length, views: m ? m[1] : null };
   } catch (e) { out.page = { error: e.message }; }
-  try {
-    const r = await fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'User-Agent': 'Mozilla/5.0' },
-      body: JSON.stringify({ context: { client: { clientName: 'WEB', clientVersion: '2.20241201.00.00' } }, videoId: id })
-    });
-    const d = await r.json();
-    out.player = { status: r.status, views: d?.videoDetails?.viewCount || null };
-  } catch (e) { out.player = { error: e.message }; }
+  const clients = [
+    ['WEB', '2.20241201.00.00', 'Mozilla/5.0'],
+    ['ANDROID', '19.44.38', 'com.google.android.youtube/19.44.38 (Linux; U; Android 13) gzip'],
+    ['IOS', '19.45.4', 'com.google.ios.youtube/19.45.4 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X)']
+  ];
+  out.players = [];
+  for (const [name, ver, ua] of clients) {
+    try {
+      const r = await fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'User-Agent': ua },
+        body: JSON.stringify({ context: { client: { clientName: name, clientVersion: ver, hl: 'en', gl: 'US' } }, videoId: id })
+      });
+      const d = await r.json();
+      out.players.push({
+        name, status: r.status,
+        views: d?.videoDetails?.viewCount || null,
+        play: d?.playabilityStatus?.status || null,
+        reason: String(d?.playabilityStatus?.reason || '').slice(0, 80)
+      });
+    } catch (e) { out.players.push({ name, error: e.message }); }
+  }
   res.json(out);
 });
 
