@@ -2161,15 +2161,16 @@ body.partner-intro-lock #pg-dash{visibility:hidden!important}
               <div style="font-size:12px;color:var(--tm);margin-bottom:12px;line-height:1.6">
                 • 주문 상태는 <strong>30분마다 자동</strong> 동기화됩니다.<br>
                 • 서비스는 <strong>6시간마다</strong> API 연동 체크 · 삭제·저품질 자동 숨김<br>
-                • 신규 핫상품은 <strong>매주 일요일</strong> 자동 추가<br>
+                • <strong>매일</strong> 중요 상품을 넣고, 필요 없는 상품은 숨깁니다<br>
                 • <strong>네이버·카카오·쿠팡</strong>은 연동 목록에 있을 때만 「아마zon·이커머스 스캔」으로 추가<br>
                 • 한국 SNS는 <strong>연동 B</strong> 큐레이션 + 「🇰🇷 한국·Pinterest 프리미엄」(연동B 한국 HQ 자동추가)<br>
                 • 베트남 Instagram·TikTok은 「🇻🇳 베트남 IG·TT」로 공급 API에서 자동 추가<br>
-                • 자동 추가 상품은 <strong>한글 상품명</strong>으로 등록 · GLOW·파트너 사이트 <strong>동시</strong> 반영
+                • 자동 추가 상품은 <strong>한글 상품명</strong>으로 등록 · GLOW와 파트너 사이트에 같이 반영
               </div>
               <div style="display:flex;gap:8px;flex-wrap:wrap">
                 <button class="bo bsm" onclick="manualSyncOrders()">🔄 주문 지금 동기화</button>
                 <button class="bo bsm" onclick="manualSyncServices()">📦 서비스 지금 체크</button>
+                <button class="bo bsm" onclick="runDailyCatalogUpdate()">📅 오늘 상품 업데이트</button>
                 <button class="bo bsm" onclick="localizeServiceNames()">🇰🇷 영문→한글 (전체 사이트)</button>
                 <button class="bo bsm" onclick="importHotServices()">🔥 핫상품 추가</button>
                 <button class="bo bsm" onclick="importKrPinterestServices()">🇰🇷 한국·Pinterest 프리미엄</button>
@@ -5262,6 +5263,14 @@ async function localizeServiceNames(){
   var d=await api('/api/super/services/localize-names','POST',{});
   if(el)el.innerHTML=d.ok?('<span style="color:#10B981">✅ '+(d.message||'완료')+'</span>'):('<span style="color:#EF4444">❌ '+(d.error||'실패')+'</span>');
   if(d.ok){toast(d.message||'한글화 완료','ok');loadSuperServices();}
+}
+async function runDailyCatalogUpdate(){
+  if(!confirm('오늘 상품 업데이트를 실행합니다.\n중요 상품은 넣고, 필요 없는 상품은 숨긴 뒤 모든 사이트에 맞춥니다.\n\n계속할까요?'))return;
+  var res=ge('manualSyncRes');if(res)res.innerHTML='<span class="spin spin2"></span>오늘 상품 업데이트 중...';
+  var d=await api('/api/super/daily-catalog-update','POST');
+  if(d.error){if(res)res.innerHTML='<span style="color:#EF4444">❌ '+d.error+'</span>';return}
+  if(res)res.innerHTML='<span style="color:#10B981">✅ '+d.message+'</span>';
+  toast('오늘 상품 업데이트 시작됨 ✨','ok');
 }
 async function importHotServices(){
   if(!confirm('고품질 신규 상품만 골라 추가합니다.\n(유튜브·인스타·틱톡 등 플랫폼당 최대 5개 · 기존 상품 유지)\n\n계속할까요?'))return;

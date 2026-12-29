@@ -5080,6 +5080,108 @@ async function importSmmkingsKoreaServices(opts = {}) {
   };
 }
 
+function scoreSmmkingsImportantService(s) {
+  const full = `${s?.name || ''} ${s?.category || ''} ${s?.type || ''}`;
+  if (BAD_SERVICE_NAME.test(full)) return -1;
+  if (isKoreanMarketService(full)) return -1;
+  if (/\blq\b|low quality|cheap|bot\b|fake\b/i.test(full)) return -1;
+  let score = scorePeakerrService(s);
+  if (score < 0) return -1;
+  if (/\buhq\b|ultra\s*hq|non[- ]?drop/.test(full.toLowerCase())) score += 40;
+  if (/\breal\b/.test(full.toLowerCase())) score += 35;
+  if (/\bhq\b|high quality|premium/.test(full.toLowerCase())) score += 25;
+  if (peakerrServiceHasRefill(s) || /refill|guarantee/.test(full.toLowerCase())) score += 30;
+  if (/monetiz|ads-?enabled|unique\s*view/.test(full.toLowerCase())) score += 20;
+  return score;
+}
+
+function formatSmmkingsImportantName(s, pl, typeKo) {
+  const raw = String(s.name || '').trim();
+  if (/[\uAC00-\uD7AF]/.test(raw)) return raw.substring(0, 120);
+  const plLabel = PL_DISPLAY_KO[pl] || pl;
+  const type = typeKo && typeKo !== '서비스' ? typeKo : detectSmmkingsKoreaType(s);
+  const bits = [];
+  const low = raw.toLowerCase();
+  if (/\buhq\b/.test(low)) bits.push('UHQ');
+  else if (/\bhq\b|high quality/.test(low)) bits.push('HQ');
+  if (/\breal\b/.test(low)) bits.push('리얼');
+  if (/non[- ]?drop|no drop/.test(low)) bits.push('논드롭');
+  if (peakerrServiceHasRefill(s) || /refill|guarantee/.test(low)) bits.push('보장');
+  if (/usa|united states|미국/.test(low)) bits.push('미국');
+  else if (/worldwide|global|글로벌/.test(low)) bits.push('글로벌');
+  const qual = bits.length ? ` — ${bits.join('·')}` : '';
+  return `${plLabel} ${type}${qual}`.substring(0, 120);
+}
+
+/** 연동 B — 한국 외 중요 HQ·리필 상품 (하루 소량) */
+async function importSmmkingsImportantServices(opts = {}) {
+  const maxTotal = opts.maxTotal ?? 8;
+  const maxPerBucket = opts.maxPerBucket ?? 1;
+  const apiKey = await getSmmkingsApiKey();
+  if (!apiKey) return { error: '연동 B API 키가 없습니다', added: [], count: 0 };
+  await ensureSmmkingsCatalogLoaded();
+  if (smmkingsCatalogCache.size === 0) return { error: '연동 B 목록을 불러오지 못했습니다', added: [], count: 0 };
+
+  const existingR = await query(`SELECT api_id FROM services WHERE api_id IS NOT NULL AND api_id != ''`);
+  const existing = new Set(existingR.rows.map(r => String(r.api_id)));
+  const curatedApis = new Set(SMMKINGS_CURATED_SEEDS.map(s => String(s.api_id)));
+  const byBucket = new Map();
+
+  for (const s of smmkingsCatalogCache.values()) {
+    const apiId = String(s.service);
+    if (existing.has(apiId) || curatedApis.has(apiId)) continue;
+    const score = scoreSmmkingsImportantService(s);
+    if (score < 140) continue;
+    const full = `${s.name || ''} ${s.category || ''} ${s.type || ''}`;
+    if (!hasImportQualitySignal(full, score)) continue;
+    const pl = detectPlat(full);
+    if (!SMMKINGS_KR_IMPORT_PLATFORMS.includes(pl)) continue;
+    const typeKo = detectSmmkingsKoreaType(s);
+    if (!SMMKINGS_KR_USEFUL_TYPES.has(typeKo)) continue;
+    const key = `${pl}:${typeKo}`;
+    if (!byBucket.has(key)) byBucket.set(key, []);
+    byBucket.get(key).push({ s, pl, typeKo, score, rate: parseFloat(s.rate || 0) });
+  }
+
+  const picked = [];
+  for (const list of byBucket.values()) {
+    list.sort((a, b) => b.score - a.score || a.rate - b.rate);
+    picked.push(...list.slice(0, maxPerBucket));
+  }
+  picked.sort((a, b) => b.score - a.score || a.rate - b.rate);
+  const chosen = picked.slice(0, maxTotal);
+  const added = [];
+  const marginMult = await getDefaultSellMarginMult();
+  for (const c of chosen) {
+    const s = c.s;
+    const id = `ski_${s.service}`;
+    const cost = parseFloat(s.rate || 0);
+    const targetMult = await smmkingsTargetMultForCost(cost);
+    const rate = await glowRateForTargetMultiple(cost, marginMult, targetMult);
+    const name = formatSmmkingsImportantName(s, c.pl, c.typeKo);
+    const description = `${PL_DISPLAY_KO[c.pl] || c.pl} ${c.typeKo} 상품입니다. 공개 링크를 넣고 주문하면 됩니다.`;
+    const hasRefill = peakerrServiceHasRefill(s) ? 1 : 0;
+    await query(`
+      INSERT INTO services(id,name,pl,rate,min,max,description,api_id,active,refill_guaranteed,provider)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,1,$9,'smmkings')
+      ON CONFLICT(id) DO UPDATE SET
+        name=EXCLUDED.name, pl=EXCLUDED.pl, rate=EXCLUDED.rate, min=EXCLUDED.min, max=EXCLUDED.max,
+        description=EXCLUDED.description, api_id=EXCLUDED.api_id, active=1,
+        refill_guaranteed=EXCLUDED.refill_guaranteed, provider='smmkings',
+        inactive_note='', replace_service_id=NULL
+    `, [
+      id, name, c.pl, rate,
+      Math.max(1, parseInt(s.min, 10) || 10),
+      parseInt(s.max, 10) || 1000000,
+      description, String(s.service), hasRefill
+    ]);
+    await linkServiceToAllSites(id);
+    added.push({ id, name, pl: c.pl, apiId: String(s.service) });
+  }
+  if (added.length) console.log(`⭐ 연동 B 중요 상품 ${added.length}개 추가`);
+  return { ok: true, added, count: added.length };
+}
+
 const NAVER_SERVICE_RE = /naver|네이버|smart\s*store|스마트스토어|서로이웃|플레이스|지식인/i;
 
 function classifyNaverPanelService(s) {
@@ -7383,7 +7485,7 @@ async function importHotPeakerrServices(opts = {}) {
   const added = [];
   if (!dryRun) {
     for (const s of toAdd) {
-      const id = `pk_${s.service}`;
+      const id = dailyPeakerrImportId(s.service);
       const displayName = formatPeakerrServiceName(s.name, s.pl);
       const desc = formatPeakerrServiceDescription(s.name, s.pl, s.type || s.category || '');
       await query(`
@@ -7546,7 +7648,7 @@ async function importNichePeakerrServices(opts = {}) {
   const added = [];
   if (!dryRun) {
     for (const s of toAdd) {
-      const id = `pk_${s.service}`;
+      const id = dailyPeakerrImportId(s.service);
       const displayName = s.label
         ? formatPeakerrServiceName(s.name, s.pl, s.label)
         : formatPeakerrServiceName(s.name, s.pl);
@@ -7646,8 +7748,12 @@ function koreanImportDescription(pl, type) {
   return `${d} ${tip} 초보자도 설명만 읽고 바로 주문할 수 있도록 안내합니다.`;
 }
 
+function dailyPeakerrImportId(apiId) {
+  return `imp_${apiId}`;
+}
+
 async function insertPeakerrImport(s, displayName, pl, description) {
-  const id = `pk_${s.service}`;
+  const id = dailyPeakerrImportId(s.service);
   await query(`
     INSERT INTO services(id,name,pl,rate,min,max,description,api_id,active)
     VALUES($1,$2,$3,$4,$5,$6,$7,$8,1)
@@ -8052,6 +8158,102 @@ async function pruneServiceCatalog(opts = {}) {
 
   const activeR = await query(`SELECT COUNT(*)::int AS c FROM services WHERE active=1`);
   return { ok: true, deactivated: stats, total, items: items.slice(0, 30), activeCount: activeR.rows[0]?.c || 0 };
+}
+
+/** 새 활성 상품을 파트너 사이트에 연결. 관리자가 끈 상품은 다시 켜지 않는다. */
+async function syncActiveCatalogToPartnerSites() {
+  const sitesR = await query(`SELECT id FROM sites WHERE id <> 'default' AND active=1`);
+  let linked = 0;
+  for (const site of sitesR.rows) {
+    const ins = await query(`
+      INSERT INTO site_services(site_id, service_id, active)
+      SELECT $1, s.id, 1
+      FROM services s
+      WHERE s.active=1
+        AND ($1 = $2 OR s.id !~ '^(iyv|ipv)[0-9]')
+      ON CONFLICT (site_id, service_id) DO NOTHING
+    `, [site.id, IGNITRIS_SITE_ID]);
+    linked += ins.rowCount || 0;
+    await query(`
+      UPDATE site_services ss SET active=0
+      FROM services s
+      WHERE ss.site_id=$1 AND ss.service_id=s.id AND s.active=0 AND ss.active=1
+    `, [site.id]);
+    if (site.id !== IGNITRIS_SITE_ID) {
+      await query(`
+        UPDATE site_services SET active=0
+        WHERE site_id=$1 AND service_id ~ '^(iyv|ipv)[0-9]' AND active=1
+      `, [site.id]);
+    }
+  }
+  await restrictIgnitrisOnlyServices();
+  return { sites: sitesR.rows.length, linked };
+}
+
+let dailyCatalogUpdateRunning = false;
+
+/** 매일 — 중요 상품 추가, 불필요 상품 숨김, 파트너 사이트 목록 맞춤 */
+async function runDailyCatalogUpdate(opts = {}) {
+  if (dailyCatalogUpdateRunning) return { skipped: true, reason: 'already_running' };
+  dailyCatalogUpdateRunning = true;
+  const notify = opts.notify !== false;
+  try {
+    const beforeR = await query(`SELECT COUNT(*)::int AS c FROM services WHERE active=1`);
+    const before = beforeR.rows[0]?.c || 0;
+
+    await reconcileServiceCatalog({ notify: false });
+
+    const durable = await importDurablePeakerrServices({ maxTotal: 4 }).catch(e => ({ error: e.message, count: 0, added: [] }));
+    const hot = await importHotPeakerrServices({ maxPerPlatform: 2, minScore: 140 }).catch(e => ({ error: e.message, count: 0, added: [] }));
+    const korea = await importSmmkingsKoreaServices({ notify: false, maxPerBucket: 1 }).catch(e => ({ error: e.message, count: 0, added: [] }));
+    const kings = await importSmmkingsImportantServices({ maxTotal: 8, maxPerBucket: 1 }).catch(e => ({ error: e.message, count: 0, added: [] }));
+    const niche = await importNichePeakerrServices({ notify: false, maxNichePerPlatform: 2, maxBonusPerBucket: 1 }).catch(e => ({ error: e.message, count: 0, added: [] }));
+    const pin = await importKoreanAndPinterestServices({ notify: false }).catch(e => ({ error: e.message, count: 0, added: [] }));
+    const vn = await importVietnamInstagramTiktokServices({ notify: false, maxPerPlatform: 2 }).catch(e => ({ error: e.message, count: 0, added: [] }));
+    await ensureIgnitrisYoutubeViews().catch(e => console.log('이그니트리스 유튜브 조회수:', e.message));
+
+    const pruned = await pruneServiceCatalog({ maxPerPlatform: 28, notify: false }).catch(e => ({ error: e.message, total: 0 }));
+    await deactivateUnreliableServices().catch(() => null);
+    const partners = await syncActiveCatalogToPartnerSites();
+
+    const afterR = await query(`SELECT COUNT(*)::int AS c FROM services WHERE active=1`);
+    const after = afterR.rows[0]?.c || 0;
+    const addedItems = []
+      .concat(durable.added || [], hot.added || [], korea.added || [], kings.added || [], niche.added || [], pin.added || [], vn.added || []);
+    const added = addedItems.length;
+    const hidden = pruned.total || 0;
+    await setGlobalSetting('daily_catalog_update_last', kstTodayYmd());
+    console.log(`📅 일일 상품 업데이트: 추가 ${added} · 숨김 ${hidden} · 활성 ${after} · 파트너연결 ${partners.linked}`);
+
+    if (notify) {
+      const lines = addedItems.slice(0, 8).map((s, i) => `${i + 1}. ${String(s.name || s.id).substring(0, 48)}`);
+      const extra = added > 8 ? `\n…외 ${added - 8}개` : '';
+      await sendTelegramToSuper(
+        `📅 <b>오늘 상품 업데이트</b>\n\n중요 상품 ${added}개 추가\n불필요 상품 ${hidden}개 숨김\n판매 중 ${after}개\n\n${lines.join('\n')}${extra}`
+      ).catch(() => null);
+    }
+
+    return {
+      ok: true, before, after, added, hidden,
+      durable: durable.count || 0, hot: hot.count || 0, korea: korea.count || 0,
+      kings: kings.count || 0, niche: niche.count || 0, pinterest: pin.count || 0,
+      vietnam: vn.count || 0, partners, addedItems: addedItems.slice(0, 20)
+    };
+  } catch (e) {
+    console.log('일일 상품 업데이트 실패:', e.message);
+    return { error: e.message };
+  } finally {
+    dailyCatalogUpdateRunning = false;
+  }
+}
+
+async function maybeRunDailyCatalogUpdate(opts = {}) {
+  const today = kstTodayYmd();
+  const last = await getGlobalSetting('daily_catalog_update_last');
+  if (!opts.force && last === today) return { skipped: true, reason: 'already_today' };
+  const hour = Number(new Date().toLocaleString('en-US', { timeZone: 'Asia/Seoul', hour: 'numeric', hour12: false }));
+  if (!opts.force && hour < 9) return { skipped: true, reason: 'before_9' };
+  return runDailyCatalogUpdate({ notify: opts.notify !== false });
 }
 
 /** 지인 사이트 상품 노출·공급사 연결 상태 점검 (문제 시 자동 복구 + 텔레그램) */
@@ -10809,6 +11011,13 @@ app.post('/api/super/sync-services', requireSuperAdmin, async (req, res) => {
   } catch(e) { res.status(500).json({ error: e.message }); }
 });
 
+app.post('/api/super/daily-catalog-update', requireSuperAdmin, async (req, res) => {
+  try {
+    runDailyCatalogUpdate({ notify: true }).catch(e => console.log('일일 상품 업데이트:', e.message));
+    res.json({ ok: true, message: '오늘 상품 업데이트를 시작했습니다. 중요 상품은 넣고, 불필요 상품은 숨긴 뒤 모든 사이트에 맞춥니다.' });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 app.post('/api/super/import-ignitris-youtube', requireSuperAdmin, async (req, res) => {
   try {
     const pruned = await pruneIgnitrisYoutubeViews();
@@ -12631,18 +12840,10 @@ app.listen(PORT, async () => {
     await reconcileServiceCatalog({ notify: false }).catch(e => console.log('카탈로그 정리 스케줄러 오류:', e.message));
   }, 6 * 60 * 60 * 1000);
   
-  // 🆕 오래 가는 상품 주 1회 자동 추가 (처음 한 번은 관리자가 실행해야 켜짐)
+  // 📅 매일 상품 업데이트 — 중요 상품 추가, 불필요 상품 숨김, 파트너 사이트 반영
+  maybeRunDailyCatalogUpdate({ notify: true }).catch(e => console.log('일일 상품 업데이트 시작:', e.message));
   setInterval(async () => {
-    try {
-      const last = await getGlobalSetting('durable_import_last');
-      if (!last) return;
-      const days = (new Date(kstTodayYmd()) - new Date(last)) / 86400000;
-      const hour = Number(new Date().toLocaleString('en-US', { timeZone: 'Asia/Seoul', hour: 'numeric', hour12: false }));
-      if (days >= 7 && hour >= 10 && hour <= 20) {
-        const r = await importDurablePeakerrServices();
-        console.log(`🆕 오래 가는 상품 자동 추가 ${r.count || 0}개`);
-      }
-    } catch (e) { console.log('오래 가는 상품 추가 오류:', e.message); }
+    await maybeRunDailyCatalogUpdate({ notify: true }).catch(e => console.log('일일 상품 업데이트:', e.message));
   }, 60 * 60 * 1000);
 
   // 🛡️ 상품 카탈로그 건강 점검 (매일 09:00 KST 근사 · UTC 0시)
