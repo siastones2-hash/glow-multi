@@ -4261,7 +4261,8 @@ async function loadOrders(){
     var progressHtml = '';
     if(o.status === 'processing' || o.status === 'partial_refunded'){
       var qty = o.qty || 1;
-      var rem = o.remains != null ? o.remains : qty;
+      var rem = o.remains != null ? parseInt(o.remains,10) : qty;
+      if(!isFinite(rem) || (rem===0 && !(parseInt(o.starts_count||0,10)>0) && o.status==='processing')) rem = qty;
       var done = Math.max(0, qty - rem);
       var pct = Math.min(100, Math.round((done / qty) * 100));
       progressHtml = '<div style="margin-top:4px"><div style="background:#f0e8ff;border-radius:100px;height:4px;width:100%">'
@@ -4471,17 +4472,16 @@ function _orderAmtCell(o){
 function _orderProgressCell(o){
   var qty=o.qty||0;
   var start=o.starts_count!=null?parseInt(o.starts_count,10):null;
+  var rem=o.remains!=null?parseInt(o.remains,10):qty;
+  if(!Number.isFinite(rem)) rem=qty;
+  var delivered=Math.max(0,qty-rem);
   if(o.status==='pending'&&!parseInt(o.paid||0,10))
     return '<span style="font-size:10px;color:#9A8AB0">접수 확인 중 · 차감 전</span>';
-  if(!o.api_order_id&&['pending','processing'].includes(o.status))
-    return '<span style="font-size:10px;color:#9A8AB0">시작 숫자 확인 중...</span>';
-  if((start==null||start===0)&&['pending','processing'].includes(o.status)&&o.api_order_id)
-    return '<span style="font-size:10px;color:#9A8AB0">시작 숫자 확인 중... 🔄 새로고침</span>';
+  if((start==null||start===0)&&delivered<=0&&['pending','processing'].includes(o.status))
+    return '<span style="font-size:10px;color:#9A8AB0">작업 대기 중 · 곧 시작됩니다</span>';
   if((start==null||isNaN(start))&&o.remains==null&&o.status!=='completed')
     return '<span style="font-size:10px;color:#9A8AB0">—</span>';
   var s=start||0;
-  var rem=o.remains!=null?parseInt(o.remains,10):qty;
-  var delivered=Math.max(0,qty-rem);
   var cur=s+delivered;
   var goal=s+qty;
   if(o.status==='completed'){cur=goal;delivered=qty;rem=0}

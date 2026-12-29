@@ -5898,6 +5898,31 @@ function parsePeakerrStartCount(data) {
 }
 
 /** Peakerr start_count + TikTok 등 실제 플랫폼 숫자 보조 (0으로 덮어쓰기 방지) */
+function youtubeVideoIdFromLink(link) {
+  const raw = String(link || '');
+  const m = raw.match(/(?:v=|youtu\.be\/|shorts\/|live\/)([A-Za-z0-9_-]{6,})/);
+  return m ? m[1] : '';
+}
+
+async function fetchYoutubeViewCount(link) {
+  const id = youtubeVideoIdFromLink(link);
+  if (!id) return null;
+  try {
+    const resp = await fetch(`https://www.youtube.com/watch?v=${encodeURIComponent(id)}`, {
+      headers: { 'User-Agent': 'Mozilla/5.0', 'Accept-Language': 'en' }
+    });
+    if (!resp.ok) return null;
+    const html = await resp.text();
+    const m = html.match(/"viewCount":"(\d+)"/) || html.match(/"viewCount":(\d+)/);
+    if (!m) return null;
+    const n = parseInt(m[1], 10);
+    return Number.isFinite(n) && n >= 0 ? n : null;
+  } catch (e) {
+    console.log('유튜브 조회수 조회:', e.message);
+    return null;
+  }
+}
+
 async function scrapePlatformStartCount(order) {
   try {
     let pl = order.pl;
@@ -5914,6 +5939,16 @@ async function scrapePlatformStartCount(order) {
       (bucket === '조회수' || /조회수|view/i.test(label));
     if (isTikTokViews && order.link) {
       return await fetchTikTokPlayCount(order.link);
+    }
+    const isYoutubeViews = (pl === 'youtube' || order.pl === 'youtube') &&
+      (bucket === '조회수' || /조회수|view/i.test(label));
+    if (isYoutubeViews && order.link) {
+      const current = await fetchYoutubeViewCount(order.link);
+      if (current == null) return null;
+      const qty = parseInt(order.qty || 0, 10) || 0;
+      const rem = parseInt(order.remains, 10);
+      const delivered = (Number.isFinite(rem) && qty > 0 && rem < qty) ? Math.max(0, qty - rem) : 0;
+      return Math.max(0, current - delivered);
     }
   } catch (e) { console.log('플랫폼 시작 숫자 조회:', e.message); }
   return null;
@@ -9408,8 +9443,8 @@ async function placeOrderHandler(req, res, ctx) {
 
     // ① 공급사 ID 확정 전 — pending + 차감 보류 (손실·이중차감 방지)
     try {
-      await query(`INSERT INTO orders(id,site_id,uid,uname,sid,sname,pl,api_order_id,link,qty,charge,status,cost,api_cost,paid,api_provider) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
-        [orderId, req.siteId, user.id, user.name, usedSvc.id, usedSvc.name, usedSvc.pl, apiOrderId, linkNorm, qtyNum, charge, 'pending', orderCost, usedApiCost, 0, usedProvider]);
+      await query(`INSERT INTO orders(id,site_id,uid,uname,sid,sname,pl,api_order_id,link,qty,charge,status,cost,api_cost,paid,api_provider,remains) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
+        [orderId, req.siteId, user.id, user.name, usedSvc.id, usedSvc.name, usedSvc.pl, apiOrderId, linkNorm, qtyNum, charge, 'pending', orderCost, usedApiCost, 0, usedProvider, qtyNum]);
     } catch (insertErr) {
       console.log('주문 INSERT 실패:', insertErr.message);
       return res.json({ error: '주문 저장 실패. 다시 시도해주세요.' });
@@ -9536,10 +9571,10 @@ app.post('/api/orders/refresh/:orderId', requireAuth, async (req, res) => {
       }
     }
     
-    const apiKey = await getPeakerrApiKey();
+    const apiKey = await getPanelApiKey(orderProvider(order));
     if (!apiKey) return res.json({ error: 'API 키 미설정' });
     
-    await pullPeakerrOrderSnapshot(order, apiKey, { startPollTries: 5 });
+    await pullPeakerrOrderSnapshot(order, apiKey, { startPollTries: 5, provider: orderProvider(order) });
     let updR = await query(`SELECT * FROM orders WHERE id=$1`, [order.id]);
     let updated = updR.rows[0];
     if (updated && parseInt(updated.starts_count || 0, 10) <= 0) {
@@ -9742,8 +9777,8 @@ app.get('/api/admin/orders', requireAdmin, async (req, res) => {
       return res.json(getShowcaseOrders());
     }
     const siteId = req.session.role === 'superadmin' ? null : req.siteId;
-    await syncActiveOrdersForSite(siteId).catch(() => null);
-    await backfillPartnerOrderCosts().catch(() => null);
+    syncActiveOrdersForSite(siteId).catch(() => null);
+    backfillPartnerOrderCosts().catch(() => null);
     const r = siteId
       ? await query(`SELECT o.*, u.role AS user_role FROM orders o LEFT JOIN users u ON o.uid=u.id WHERE o.site_id=$1 ORDER BY o.created DESC`, [siteId])
       : await query(`
@@ -12816,7 +12851,7 @@ app.listen(PORT, async () => {
   // 🔄 주문 상태 자동 동기화 (5분마다 — Peakerr 취소·완료 즉시 반영)
   setInterval(async () => {
     await syncAllOrderStatuses().catch(e => console.log('주문 동기화 스케줄러 오류:', e.message));
-  }, 5 * 60 * 1000);
+  }, 2 * 60 * 1000);
 
   // ♻️ 리필 보장 상품 — 완료 후 드롭 자동 보충 (12시간마다)
   repairRefillGuaranteedFromNames()
