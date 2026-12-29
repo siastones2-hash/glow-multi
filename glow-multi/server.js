@@ -447,8 +447,8 @@ async function initDB() {
     await query(`INSERT INTO sites(id,domain,name,logo,primary_color,accent_color,bank,margin,exrate,credit,super_margin)
       VALUES('ignitris','ignitris.co.kr','이그니트리스','💕','#7209B7','#B5179E','',40,1500,0,100)`);
   } else {
-    // 이그니트리스는 재판매가 아니라 직접 사용. 결제가는 원가+8%만.
-    await query(`UPDATE sites SET super_margin=8, margin=0 WHERE domain='ignitris.co.kr'`);
+    // 이그니트리스는 재판매가 아니라 직접 사용. 2026-12-30부터 원가+10%.
+    await query(`UPDATE sites SET super_margin=$1, margin=0 WHERE domain='ignitris.co.kr'`, [ignitrisHqMarginPct()]);
   }
 
   // 슈퍼어드민
@@ -2482,8 +2482,35 @@ function resolveSiteMargin(site, user) {
   return site ? (site.margin != null ? site.margin : 0) : 0;
 }
 
+function kstYmd(d = new Date()) {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit'
+  }).format(d);
+}
+
+/** 이그니트리스 본사 수익률. 2026-12-29까지 8%, 2026-12-30부터 10%. */
+function ignitrisHqMarginPct() {
+  return kstYmd() >= '2026-12-30' ? 10 : 8;
+}
+
+function ignitrisHqMult() {
+  return 1 + ignitrisHqMarginPct() / 100;
+}
+
+async function syncIgnitrisHqMargin(site) {
+  if (!isIgnitrisSite(site)) return ignitrisHqMarginPct();
+  const pct = ignitrisHqMarginPct();
+  if (Number(site.super_margin) !== pct || Number(site.margin) !== 0) {
+    await query(`UPDATE sites SET super_margin=$1, margin=0 WHERE id=$2`, [pct, site.id]);
+    site.super_margin = pct;
+    site.margin = 0;
+  }
+  return pct;
+}
+
 /** 사이트별 마진·환율 (주문/환불 공통). user 있으면 회원 개별 마진 우선 */
 async function getSiteMargins(site, user = null) {
+  if (isIgnitrisSite(site)) await syncIgnitrisHqMargin(site);
   const globalExrateStr = await getGlobalSetting('global_exrate');
   const ex = (site && site.exrate > 0) ? site.exrate : parseFloat(globalExrateStr || '1500');
   let superMg;
@@ -2493,9 +2520,6 @@ async function getSiteMargins(site, user = null) {
   const siteMg = resolveSiteMargin(site, user);
   return { ex, superMg, globalSiteMg, siteMg };
 }
-
-/** 이그니트리스 본사 수익 = 공급 원가의 8%. 글로벌 사이트마진을 겹치지 않는다. */
-const IGNITRIS_HQ_MULT = 1.08;
 
 function isIgnitrisSite(site) {
   return !!(site && (String(site.id || '') === 'ignitris' || String(site.domain || '') === 'ignitris.co.kr'));
@@ -2518,7 +2542,7 @@ function pricingCostRate(svc, site) {
 }
 
 function partnerHqMultiplier(site, superMg, globalSiteMg) {
-  if (isIgnitrisSite(site)) return IGNITRIS_HQ_MULT;
+  if (isIgnitrisSite(site)) return ignitrisHqMult();
   return (1 + Number(superMg || 0) / 100) * (1 + Number(globalSiteMg || 0) / 100);
 }
 
@@ -2542,9 +2566,9 @@ function computeOrderAmounts(svc, qtyNum, site, margins) {
     charge = sellPerUnit * qtyNum;
     apiCost = costRate / 1000 * qtyNum * (1 + superMg / 100);
   } else if (isIgnitrisSite(site)) {
-    // 원가 100원이면 108원. 1개당 반올림으로 8%가 사라지지 않게 합계에서 계산한다.
+    // 원가 100원이면 오늘은 108원, 내일부터 110원. 합계에서 계산해 반올림 손실을 막는다.
     const costKrw = costRate / 1000 * qtyNum * ex;
-    const payKrw = costKrw > 0 ? Math.max(1, Math.round(costKrw * IGNITRIS_HQ_MULT)) : 0;
+    const payKrw = costKrw > 0 ? Math.max(1, Math.round(costKrw * ignitrisHqMult())) : 0;
     charge = payKrw;
     apiCost = ex > 0 ? payKrw / ex : 0;
   } else {
@@ -8299,6 +8323,7 @@ app.get('/api/site-config', async (req, res) => {
   try {
   const site = req.site;
   if (!site) return res.json({ error: '사이트를 찾을 수 없습니다' });
+  if (isIgnitrisSite(site)) await syncIgnitrisHqMargin(site);
   
   // 슈퍼관리자(조인호) 계좌 가져오기
   let superBank = '';
@@ -8903,7 +8928,7 @@ app.get('/api/services', async (req, res) => {
       const supplyPer1000 = origPer1000 * (1 + superMg / 100); // 공급가 (원가 + 슈퍼마진)
       
       // GLOW 판매가 = 공급가 × (1 + 글로벌 사이트마진) - 지인에게는 이게 "원가"
-      // 이그니트리스는 본사 수익을 원가의 8%만 붙인다.
+      // 이그니트리스는 본사 수익을 원가의 8%(내일부터 10%)만 붙인다.
       const glowPricePer1000 = isDefaultSite
         ? supplyPer1000 * (1 + globalSiteMg / 100)
         : origPer1000 * partnerHqMultiplier(site, superMg, globalSiteMg);
@@ -8921,7 +8946,7 @@ app.get('/api/services', async (req, res) => {
         baseCostPer1000 = glowPricePer1000; // 지인에게는 GLOW 판매가가 원가
       }
       
-      // 1개당 환산 (최소 1원 보장). 이그니트리스는 1,000개 합계의 8%를 유지한다.
+      // 1개당 환산 (최소 1원 보장). 이그니트리스는 1,000개 합계 수익률을 유지한다.
       const originalCost = Math.max(Math.round(origPer1000 / 1000), 1);
       const supplyCost = Math.max(Math.round(supplyPer1000 / 1000), 1);
       const sellPrice = isIgnitrisSite(site)
@@ -12571,6 +12596,14 @@ app.listen(PORT, async () => {
     .then(() => ensureIgnitrisYoutubeViews())
     .catch(e => console.log('SMMKings 시드:', e.message));
   
+  // 이그니트리스 수익률 — 날짜가 바뀌면 8% → 10%로 맞춘다
+  setInterval(async () => {
+    try {
+      const siteR = await query(`SELECT * FROM sites WHERE id='ignitris'`);
+      if (siteR.rows[0]) await syncIgnitrisHqMargin(siteR.rows[0]);
+    } catch (e) { console.log('이그니트리스 수익률 동기화:', e.message); }
+  }, 10 * 60 * 1000);
+
   // 🔄 주문 상태 자동 동기화 (5분마다 — Peakerr 취소·완료 즉시 반영)
   setInterval(async () => {
     await syncAllOrderStatuses().catch(e => console.log('주문 동기화 스케줄러 오류:', e.message));
