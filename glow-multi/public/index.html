@@ -3635,21 +3635,21 @@ async function enterDash(){
   applyAuthMenus();
 
   updBal();
-  await loadSvcs();
-  renderQCards();renderSfBar();
-  loadOrders();loadChargeHis();
   var aco=window._adminCreditOnly;
   if(!aco)loadBankInfo();
   if(aco){
+    showAdminCreditBank();
     var dash=await api('/api/admin/stats');
     if(dash&&(dash.creditKrw!==undefined||dash.credit!==undefined)){
       var aEx=(dash.exrate&&dash.exrate>0)?dash.exrate:_globalExrate;
       var crKrw=dash.creditKrw!=null?dash.creditKrw:parseFloat(dash.credit||0)*aEx;
       window._partnerCreditKrw=crKrw;
       updBal();
-      showAdminCreditBank();
     }
   }
+  await loadSvcs();
+  renderQCards();renderSfBar();
+  loadOrders();loadChargeHis();
   goTab('home');
 }
 async function doLogout(){
