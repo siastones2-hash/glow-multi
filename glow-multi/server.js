@@ -2474,6 +2474,53 @@ function sanitizeOrderForClient(order, isSuperAdmin) {
   return o;
 }
 
+const youtubeViewCache = new Map();
+
+function isYoutubeViewOrder(order) {
+  const name = `${order?.sname || ''} ${order?.pl || ''}`;
+  const link = String(order?.link || '');
+  return (/youtube|youtu\.be/.test(link) || order?.pl === 'youtube') && /조회수|view/i.test(name);
+}
+
+async function cachedYoutubeViewCount(link) {
+  const id = youtubeVideoIdFromLink(link);
+  if (!id) return null;
+  const hit = youtubeViewCache.get(id);
+  if (hit && Date.now() - hit.t < 20000) return hit.n;
+  const n = await fetchYoutubeViewCount(link);
+  if (n != null) youtubeViewCache.set(id, { n, t: Date.now() });
+  return n;
+}
+
+async function attachLiveOrderCounts(orders) {
+  const rows = Array.isArray(orders) ? orders : [];
+  const targets = rows.filter(o => isYoutubeViewOrder(o) && o.link).slice(0, 25);
+  await Promise.all(targets.map(async (o) => {
+    if (!isYoutubeViewOrder(o) || !o.link) return;
+    const live = await cachedYoutubeViewCount(o.link);
+    if (live == null) return;
+    o.live_count = live;
+    const qty = parseInt(o.qty || 0, 10) || 0;
+    let rem = parseInt(o.remains, 10);
+    if (!Number.isFinite(rem) || rem < 0) rem = qty;
+    let start = parseInt(o.starts_count || 0, 10) || 0;
+    if (o.status === 'processing' && rem === 0 && qty > 0 && live < start + Math.max(50, Math.floor(qty * 0.3))) {
+      rem = qty;
+      o.remains = qty;
+      await query(`UPDATE orders SET remains=$1 WHERE id=$2 AND status='processing'`, [qty, o.id]).catch(() => null);
+    }
+    if (start <= 0 && qty > 0) {
+      const delivered = rem < qty ? Math.max(0, qty - rem) : 0;
+      start = Math.max(0, live - delivered);
+      o.starts_count = start;
+      if (start > 0) {
+        await query(`UPDATE orders SET starts_count=$1 WHERE id=$2 AND COALESCE(starts_count,0)=0`, [start, o.id]).catch(() => null);
+      }
+    }
+  }));
+  return rows;
+}
+
 /** 회원 개별 마진 → 없으면 사이트 기본 마진 */
 function resolveSiteMargin(site, user) {
   // 이그니트리스는 직접 사용 사이트라 추가 판매마진을 붙이지 않는다.
@@ -9582,7 +9629,9 @@ app.get('/api/orders/my', requireAuth, async (req, res) => {
     syncActiveOrdersForUser(req.session.userId).catch(() => null);
     const r = await query(`SELECT * FROM orders WHERE uid=$1 ORDER BY created DESC`, [req.session.userId]);
     const isSuper = req.session.role === 'superadmin';
-    res.json(r.rows.map(o => sanitizeOrderForClient(o, isSuper)));
+    const rows = r.rows.map(o => sanitizeOrderForClient(o, isSuper));
+    await attachLiveOrderCounts(rows);
+    res.json(rows);
   } catch(e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -9820,7 +9869,9 @@ app.get('/api/admin/orders', requireAdmin, async (req, res) => {
           ORDER BY o.created DESC
         `);
     const isSuper = req.session.role === 'superadmin';
-    res.json(r.rows.map(o => sanitizeOrderForClient(o, isSuper)));
+    const rows = r.rows.map(o => sanitizeOrderForClient(o, isSuper));
+    await attachLiveOrderCounts(rows);
+    res.json(rows);
   } catch(e) { res.status(500).json({ error: e.message }); }
 });
 
