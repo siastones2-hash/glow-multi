@@ -2486,10 +2486,10 @@ async function cachedYoutubeViewCount(link) {
   const id = youtubeVideoIdFromLink(link);
   if (!id) return null;
   const hit = youtubeViewCache.get(id);
-  if (hit && Date.now() - hit.t < 8000) return hit.n;
-  const n = await fetchYoutubeViewCount(link);
-  if (n != null) youtubeViewCache.set(id, { n, t: Date.now() });
-  return n;
+  if (hit && Date.now() - hit.t < 8000) return hit;
+  const detail = await fetchYoutubeViewCountDetailed(link);
+  if (detail?.n != null) youtubeViewCache.set(id, { n: detail.n, source: detail.source, t: Date.now() });
+  return detail ? { n: detail.n, source: detail.source } : null;
 }
 
 async function attachLiveOrderCounts(orders) {
@@ -2497,9 +2497,11 @@ async function attachLiveOrderCounts(orders) {
   const targets = rows.filter(o => isYoutubeViewOrder(o) && o.link).slice(0, 25);
   await Promise.all(targets.map(async (o) => {
     if (!isYoutubeViewOrder(o) || !o.link) return;
-    const live = await cachedYoutubeViewCount(o.link);
+    const liveHit = await cachedYoutubeViewCount(o.link);
+    const live = liveHit?.n;
     if (live == null) return;
     o.live_count = live;
+    o.live_source = liveHit.source || '';
     const qty = parseInt(o.qty || 0, 10) || 0;
     let rem = parseInt(o.remains, 10);
     if (!Number.isFinite(rem) || rem < 0) rem = qty;
@@ -2509,7 +2511,7 @@ async function attachLiveOrderCounts(orders) {
       o.remains = qty;
       await query(`UPDATE orders SET remains=$1 WHERE id=$2 AND status='processing'`, [qty, o.id]).catch(() => null);
     }
-    if (qty > 0 && o.status === 'processing' && rem >= qty) {
+    if (qty > 0 && o.status === 'processing' && rem >= qty && liveHit.source !== 'stale') {
       start = live;
       o.starts_count = start;
       await query(`UPDATE orders SET starts_count=$1 WHERE id=$2 AND status='processing'`, [start, o.id]).catch(() => null);
@@ -5985,24 +5987,28 @@ async function fetchYoutubeInnertubeViews(id, clientName, clientVersion, clientH
 }
 
 async function fetchYoutubeViewCount(link) {
+  const hit = await fetchYoutubeViewCountDetailed(link);
+  return hit?.n ?? null;
+}
+
+async function fetchYoutubeViewCountDetailed(link) {
   const id = youtubeVideoIdFromLink(link);
   if (!id) return null;
   for (const c of [
     ['WEB', '2.20241201.00.00', 1],
-    ['ANDROID', '19.44.38', 3],
-    ['TVHTML5', '7.20241201.00.00', 7]
+    ['ANDROID', '19.44.38', 3]
   ]) {
     try {
       const n = await fetchYoutubeInnertubeViews(id, c[0], c[1], c[2]);
-      if (n != null) return n;
+      if (n != null) return { n, source: 'player' };
     } catch (e) {
       console.log('유튜브 조회수 innertube:', e.message);
     }
   }
   try {
-    const resp = await fetch(`https://www.youtube.com/watch?v=${encodeURIComponent(id)}`, {
+    const resp = await fetch(`https://m.youtube.com/watch?v=${encodeURIComponent(id)}`, {
       headers: {
-        'User-Agent': 'Mozilla/5.0',
+        'User-Agent': 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36',
         'Accept-Language': 'en',
         Cookie: 'CONSENT=YES+1'
       }
@@ -6012,7 +6018,7 @@ async function fetchYoutubeViewCount(link) {
       const m = html.match(/"viewCount":"(\d+)"/) || html.match(/"viewCount":(\d+)/);
       if (m) {
         const n = parseInt(m[1], 10);
-        if (Number.isFinite(n) && n >= 0) return n;
+        if (Number.isFinite(n) && n >= 0) return { n, source: 'page' };
       }
     }
   } catch (e) {
@@ -6025,7 +6031,7 @@ async function fetchYoutubeViewCount(link) {
     if (!resp.ok) return null;
     const data = await resp.json();
     const n = parseInt(data?.viewCount, 10);
-    return Number.isFinite(n) && n >= 0 ? n : null;
+    return Number.isFinite(n) && n >= 0 ? { n, source: 'stale' } : null;
   } catch (e) {
     console.log('유튜브 조회수 보조:', e.message);
     return null;
