@@ -11196,6 +11196,29 @@ app.post('/api/super/sync-services', requireSuperAdmin, async (req, res) => {
   } catch(e) { res.status(500).json({ error: e.message }); }
 });
 
+app.get('/api/super/yt-probe', requireSuperAdmin, async (req, res) => {
+  const id = String(req.query.id || 'B7k-_wit9Vc');
+  const out = {};
+  try {
+    const r = await fetch(`https://m.youtube.com/watch?v=${encodeURIComponent(id)}`, {
+      headers: { 'User-Agent': 'Mozilla/5.0', Cookie: 'CONSENT=YES+1' }
+    });
+    const t = await r.text();
+    const m = t.match(/"viewCount":"(\d+)"/);
+    out.page = { status: r.status, len: t.length, views: m ? m[1] : null };
+  } catch (e) { out.page = { error: e.message }; }
+  try {
+    const r = await fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'User-Agent': 'Mozilla/5.0' },
+      body: JSON.stringify({ context: { client: { clientName: 'WEB', clientVersion: '2.20241201.00.00' } }, videoId: id })
+    });
+    const d = await r.json();
+    out.player = { status: r.status, views: d?.videoDetails?.viewCount || null };
+  } catch (e) { out.player = { error: e.message }; }
+  res.json(out);
+});
+
 app.post('/api/super/daily-catalog-update', requireSuperAdmin, async (req, res) => {
   try {
     runDailyCatalogUpdate({ notify: true }).catch(e => console.log('일일 상품 업데이트:', e.message));
