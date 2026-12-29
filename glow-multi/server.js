@@ -800,11 +800,15 @@ async function repairSiteServices(siteId, force = false, opts = {}) {
       : `SELECT id FROM services WHERE active=1`
   );
   for (const s of allSvcs.rows) {
+    if (!siteMaySellService(siteId, s.id)) continue;
     await query(`
       INSERT INTO site_services(site_id, service_id, active)
       VALUES($1, $2, 1)
       ON CONFLICT(site_id, service_id) DO UPDATE SET active=1
     `, [siteId, s.id]);
+  }
+  if (siteId !== IGNITRIS_SITE_ID) {
+    await query(`UPDATE site_services SET active=0 WHERE site_id=$1 AND service_id ~ '^iyv[0-9]'`, [siteId]);
   }
   if (curatedOnly) {
     await query(`DELETE FROM site_services WHERE site_id=$1 AND service_id ~ '^(pk_|api_|svc_)'`, [siteId]);
@@ -2827,6 +2831,16 @@ function isCuratedServiceId(id) {
   return /^[a-z]{2,3}\d/i.test(String(id || ''));
 }
 
+/** 이그니트리스 전용 유튜브 조회수 확장 상품 */
+const IGNITRIS_SITE_ID = 'ignitris';
+function isIgnitrisOnlyServiceId(id) {
+  return /^iyv\d/i.test(String(id || ''));
+}
+function siteMaySellService(siteId, serviceId) {
+  if (!isIgnitrisOnlyServiceId(serviceId)) return true;
+  return String(siteId || '') === IGNITRIS_SITE_ID;
+}
+
 /** 시드 중 영구 판매 중단 — 사유·대체 상품 메모 포함.
  *  Peakerr에 동국가·동종 SKU가 없어 재연결 불가한 상품도 포함(재활성화 방지). */
 const DISABLED_SEED_META = {
@@ -3015,10 +3029,13 @@ async function syncSmmkingsCatalog() {
       }
       const newRateRaw = parseFloat(remote.rate);
       const seed = SMMKINGS_CURATED_SEEDS.find(x => x.id === glowSvc.id || String(x.api_id) === String(glowSvc.api_id));
-      const marginMult = seed ? await getDefaultSellMarginMult() : 1;
+      const ignOnly = isIgnitrisOnlyServiceId(glowSvc.id);
+      const marginMult = (seed || ignOnly) ? await getDefaultSellMarginMult() : 1;
       const newRate = seed
         ? await glowRateForSmmkingsSeed(seed, marginMult)
-        : newRateRaw;
+        : ignOnly
+          ? await glowRateForSmmkingsSeed({ cost: newRateRaw }, marginMult)
+          : newRateRaw;
       const oldRate = parseFloat(glowSvc.rate);
       const pMin = Math.max(1, parseInt(remote.min, 10) || glowSvc.min || 1);
       const pMax = parseInt(remote.max, 10) || glowSvc.max || 10000000;
@@ -4259,6 +4276,167 @@ async function ensureSmmkingsSeedServices() {
   await deactivateUnreliableServices().catch(() => null);
   if (n > 0) console.log(`✅ 연동 B 큐레이션 ${n}개 등록 (기본×${SMMKINGS_TARGET_MULT}/고정가, marginMult=${marginMult.toFixed(2)})`);
   return n;
+}
+
+function isKingsYoutubeViewService(s) {
+  const full = `${s?.name || ''} ${s?.category || ''} ${s?.type || ''}`;
+  const low = full.toLowerCase();
+  const pl = detectPlat(full);
+  if (pl !== 'youtube' && !/youtube|youtu\.be/.test(low)) return false;
+  if (BAD_SERVICE_NAME.test(full)) return false;
+  if (/\blive\b|concurrent|premiere|livestream|live stream|live viewer/.test(low)) return false;
+  if (/watch\s*hour|watch\s*time|4000 hour/.test(low)) return false;
+  if (/\b(like|likes|comment|subscriber|share|follower)\b/.test(low) && !/\bviews?\b|\bviewers?\b/.test(low)) return false;
+  const bucket = peakerrServiceTypeKo(s);
+  if (['조회수', '쇼츠 조회수'].includes(bucket)) return true;
+  return /\bviews?\b|\bviewers?\b|조회/.test(low);
+}
+
+function ignitrisYtViewGeoKo(raw) {
+  const low = String(raw || '').toLowerCase();
+  if (/south korea|korea|\bkr\b|한국|🇰🇷/.test(low)) return '한국';
+  if (/\busa\b|united states|america|미국|🇺🇸/.test(low)) return '미국';
+  if (/japan|일본|🇯🇵/.test(low)) return '일본';
+  if (/vietnam|베트남/.test(low)) return '베트남';
+  if (/brazil|브라질/.test(low)) return '브라질';
+  if (/india|인도/.test(low)) return '인도';
+  if (/turkey|터키/.test(low)) return '터키';
+  if (/arab|uae|아랍/.test(low)) return '아랍';
+  if (/thailand|태국/.test(low)) return '태국';
+  if (/indonesia|인도네시아/.test(low)) return '인도네시아';
+  if (/philippines|필리핀/.test(low)) return '필리핀';
+  if (/germany|독일/.test(low)) return '독일';
+  if (/france|프랑스|french/.test(low)) return '프랑스';
+  if (/uk\b|united kingdom|britain|영국/.test(low)) return '영국';
+  if (/canada|캐나다/.test(low)) return '캐나다';
+  if (/australia|호주/.test(low)) return '호주';
+  if (/taiwan|대만/.test(low)) return '대만';
+  if (/worldwide|global|🌍/.test(low)) return '글로벌';
+  const m = String(raw || '').match(/[-–]\s*([A-Za-z][A-Za-z .]{2,24})(?:\s*\[|$)/);
+  if (m) return m[1].trim();
+  return '글로벌';
+}
+
+function ignitrisYtViewDisplayName(s, usedNames) {
+  const raw = String(s?.name || '');
+  const low = raw.toLowerCase();
+  const type = /short/.test(low) ? '쇼츠 조회수' : (/\bauto\b/.test(low) ? '자동 조회수' : '조회수');
+  const geo = ignitrisYtViewGeoKo(raw + ' ' + (s.category || ''));
+  const bits = [];
+  if (/unique/.test(low)) bits.push('Unique');
+  if (/mobile/.test(low)) bits.push('모바일');
+  if (/monetiz|ads-?enabled|수익/.test(low)) bits.push('수익화');
+  if (/\bsearch\b/.test(low)) bits.push('검색');
+  if (/titan/.test(low)) bits.push('Titan');
+  if (/suggest/.test(low)) bits.push('추천');
+  if (/retention/.test(low)) {
+    const rm = low.match(/(\d+\s*[-~]\s*\d+|\d+)\s*(?:min|minute)/);
+    bits.push(rm ? `유지 ${rm[1].replace(/\s/g, '')}분` : '유지');
+  }
+  if (/lifetime|life\s*time/.test(low)) bits.push('평생');
+  else if (peakerrServiceHasRefill(s) || /refill|guarantee/.test(low)) bits.push('보장');
+  if (/non[- ]?drop|no drop/.test(low)) bits.push('논드롭');
+  if (/instant/.test(low)) bits.push('즉시');
+  let name = `YouTube ${type} — ${geo}`;
+  if (bits.length) name += ` (${bits.slice(0, 4).join(' · ')})`;
+  name = name.substring(0, 110);
+  if (usedNames.has(name)) {
+    const min = parseInt(s.min, 10) || 0;
+    name = `${name} · 최소 ${min}`.substring(0, 120);
+  }
+  if (usedNames.has(name)) name = `${name} · ${s.service}`.substring(0, 120);
+  usedNames.add(name);
+  return name;
+}
+
+function ignitrisYtViewDescription(s, displayName) {
+  const low = `${s?.name || ''} ${displayName || ''}`.toLowerCase();
+  if (/\bauto\b/.test(low) || /자동 조회수/.test(displayName || '')) {
+    return '채널에 새 영상이 올라오면 조회수가 자동으로 들어가도록 설정하는 상품입니다. 채널 URL 또는 대표 영상 링크를 입력하세요.';
+  }
+  if (/short|쇼츠/.test(low) || /쇼츠/.test(displayName || '')) {
+    return '유튜브 쇼츠 조회수를 올려 드립니다. 공개된 쇼츠 링크를 입력하세요.';
+  }
+  return '유튜브 영상 조회수를 올려 드립니다. watch?v= 또는 youtu.be 형태의 공개 영상 링크를 입력하세요.';
+}
+
+async function linkIgnitrisOnlyService(serviceId) {
+  const sitesR = await query(`SELECT id FROM sites`);
+  for (const st of sitesR.rows) {
+    const on = st.id === IGNITRIS_SITE_ID ? 1 : 0;
+    await query(`
+      INSERT INTO site_services(site_id, service_id, active) VALUES($1,$2,$3)
+      ON CONFLICT(site_id, service_id) DO UPDATE SET active=$3
+    `, [st.id, serviceId, on]);
+  }
+}
+
+async function restrictIgnitrisOnlyServices() {
+  await query(`UPDATE site_services SET active=0 WHERE service_id ~ '^iyv[0-9]' AND site_id <> $1`, [IGNITRIS_SITE_ID]);
+  await query(`
+    INSERT INTO site_services(site_id, service_id, active)
+    SELECT $1, id, 1 FROM services WHERE active=1 AND id ~ '^iyv[0-9]'
+    ON CONFLICT(site_id, service_id) DO UPDATE SET active=1
+  `, [IGNITRIS_SITE_ID]);
+}
+
+/** 킹즈 유튜브 조회수 전체 — 이그니트리스에만 판매 */
+async function ensureIgnitrisKingsYoutubeViews() {
+  await ensureSmmkingsCatalogLoaded();
+  if (smmkingsCatalogCache.size === 0) return { added: 0, skipped: true };
+  const existingR = await query(`
+    SELECT id, api_id, provider FROM services
+    WHERE api_id IS NOT NULL AND TRIM(api_id) <> ''
+  `);
+  const existingKings = new Set(
+    existingR.rows
+      .filter(r => normalizeProvider(r.provider) === 'smmkings')
+      .map(r => String(r.api_id))
+  );
+  const usedNames = new Set(
+    (await query(`SELECT name FROM services WHERE active=1`)).rows.map(r => String(r.name || '').trim())
+  );
+  const marginMult = await getDefaultSellMarginMult();
+  let added = 0, updated = 0;
+  for (const s of smmkingsCatalogCache.values()) {
+    if (!isKingsYoutubeViewService(s)) continue;
+    const apiId = String(s.service);
+    const id = `iyv${apiId}`;
+    const cost = parseFloat(s.rate || 0);
+    if (!(cost > 0)) continue;
+    const min = Math.max(1, parseInt(s.min, 10) || 10);
+    const max = parseInt(s.max, 10) || 1000000;
+    const refill = peakerrServiceHasRefill(s) ? 1 : 0;
+    const rate = await glowRateForSmmkingsSeed({ cost }, marginMult);
+    const already = await query(`SELECT id, name FROM services WHERE id=$1`, [id]);
+    if (already.rows[0]) {
+      await query(`
+        UPDATE services SET rate=$1, min=$2, max=$3, active=1, refill_guaranteed=$4,
+          provider='smmkings', api_id=$5, inactive_note='', replace_service_id=NULL
+        WHERE id=$6
+      `, [rate, min, max, refill, apiId, id]);
+      await linkIgnitrisOnlyService(id);
+      updated++;
+      continue;
+    }
+    if (existingKings.has(apiId)) continue; // 이미 본 카탈로그에 있는 동일 공급코드는 기존 상품 유지
+    const name = ignitrisYtViewDisplayName(s, usedNames);
+    const description = ignitrisYtViewDescription(s, name);
+    await query(`
+      INSERT INTO services(id,name,pl,rate,min,max,description,api_id,active,refill_guaranteed,provider)
+      VALUES($1,$2,'youtube',$3,$4,$5,$6,$7,1,$8,'smmkings')
+      ON CONFLICT(id) DO UPDATE SET
+        name=EXCLUDED.name, rate=EXCLUDED.rate, min=EXCLUDED.min, max=EXCLUDED.max,
+        description=EXCLUDED.description, api_id=EXCLUDED.api_id, active=1,
+        refill_guaranteed=EXCLUDED.refill_guaranteed, provider='smmkings'
+    `, [id, name, rate, min, max, description, apiId, refill]);
+    await linkIgnitrisOnlyService(id);
+    existingKings.add(apiId);
+    added++;
+  }
+  await restrictIgnitrisOnlyServices();
+  if (added || updated) console.log(`▶ 이그니트리스 유튜브 조회수: 신규 ${added} · 갱신 ${updated}`);
+  return { added, updated };
 }
 
 const SMMKINGS_KR_IMPORT_PLATFORMS = ['instagram', 'youtube', 'tiktok', 'threads', 'twitter', 'facebook', 'telegram'];
@@ -6344,6 +6522,7 @@ async function reconcileServiceCatalog(opts = {}) {
     const sync = await syncPeakerrServices();
     await syncSmmkingsCatalog().catch(e => console.log('SMMKings 동기화:', e.message));
     await ensureSmmkingsSeedServices().catch(e => console.log('SMMKings 시드:', e.message));
+    await ensureIgnitrisKingsYoutubeViews().catch(e => console.log('이그니트리스 유튜브 조회수:', e.message));
     await pruneServiceCatalog({ maxPerPlatform: 28, notify: false }).catch(() => null);
     await reactivateCuratedSeedServices();
     await upgradeEngagementSeedsFromPeakerr();
@@ -6411,6 +6590,10 @@ function scorePeakerrService(s) {
 }
 
 async function linkServiceToAllSites(serviceId) {
+  if (isIgnitrisOnlyServiceId(serviceId)) {
+    await linkIgnitrisOnlyService(serviceId);
+    return;
+  }
   const sitesR = await query(`SELECT id FROM sites`);
   for (const st of sitesR.rows) {
     await query(`
@@ -8260,7 +8443,7 @@ app.get('/api/services', async (req, res) => {
       `, [site.id]);
       serviceRows = ssR.rows;
       serviceRows = filterPartnerServiceRows(serviceRows);
-      const totalActiveR = await query(`SELECT COUNT(*)::int AS c FROM services WHERE active=1`);
+      const totalActiveR = await query(`SELECT COUNT(*)::int AS c FROM services WHERE active=1 AND id !~ '^iyv[0-9]'`);
       const totalActive = totalActiveR.rows[0]?.c || 0;
       const minHealthy = Math.max(5, Math.floor(totalActive * 0.1));
       // site_services 없음/전체 OFF/깨진 상태(극소 활성) → 전체 노출 + 자동 복구
@@ -8269,10 +8452,12 @@ app.get('/api/services', async (req, res) => {
           repairSiteServices(site.id).catch(e => console.log('site_services 자동복구:', e.message));
         }
         const allR = await query(`SELECT * FROM services WHERE active=1 ORDER BY id`);
-        serviceRows = filterPartnerServiceRows(allR.rows);
+        serviceRows = filterPartnerServiceRows(allR.rows).filter(s => siteMaySellService(site.id, s.id));
+      } else {
+        serviceRows = serviceRows.filter(s => siteMaySellService(site.id, s.id));
       }
     } else {
-      const allR = await query(`SELECT * FROM services WHERE active=1 ORDER BY id`);
+      const allR = await query(`SELECT * FROM services WHERE active=1 AND id !~ '^iyv[0-9]' ORDER BY id`);
       serviceRows = allR.rows;
     }
     const isSuperAdmin = svcPayload?.role === 'superadmin';
@@ -8385,6 +8570,7 @@ app.post('/api/orders/cart-check', requireAuth, async (req, res) => {
       const row = { sid: String(it?.sid || ''), ok: false };
       const svc = await resolveOrderService(row.sid);
       if (!svc) { out.push({ ...row, error: '판매가 끝난 상품입니다. 장바구니에서 빼 주세요.' }); continue; }
+      if (!siteMaySellService(req.siteId, svc.id)) { out.push({ ...row, error: '판매가 끝난 상품입니다. 장바구니에서 빼 주세요.' }); continue; }
       row.name = svc.name;
       const linkNorm = normalizeOrderLink(String(it?.link || '').trim(), svc.pl);
       const urlCheck = validateUrl(linkNorm, svc.pl, svc);
@@ -8446,6 +8632,7 @@ app.post('/api/orders', requireAuth, async (req, res) => {
     const { sid, link, qty } = req.body;
     const svc = await resolveOrderService(sid);
     if (!svc) return res.json({ error: '선택한 상품을 찾을 수 없습니다. 페이지를 새로고침(F5) 후 다시 선택해주세요.' });
+    if (!siteMaySellService(req.siteId, svc.id)) return res.json({ error: '선택한 상품을 찾을 수 없습니다. 페이지를 새로고침(F5) 후 다시 선택해주세요.' });
     
     const linkNorm = normalizeOrderLink(link, svc.pl);
     const urlCheck = validateUrl(linkNorm, svc.pl, svc);
@@ -9490,6 +9677,7 @@ app.post('/api/admin/site-services/toggle', requireAdmin, async (req, res) => {
     const siteId = req.siteId;
     if (siteId === 'default') return res.json({ error: '슈퍼관리자는 서비스 관리 탭을 이용하세요' });
     const { serviceId, active } = req.body;
+    if (!siteMaySellService(siteId, serviceId)) return res.json({ error: '이 사이트에서 판매할 수 없는 상품입니다' });
     await query(`
       INSERT INTO site_services(site_id, service_id, active)
       VALUES($1, $2, $3)
@@ -9517,6 +9705,7 @@ app.post('/api/admin/site-services/toggle-all', requireAdmin, async (req, res) =
     `);
     const val = active ? 1 : 0;
     for (const s of allSvcs.rows) {
+      if (!siteMaySellService(siteId, s.id)) continue;
       await query(`
         INSERT INTO site_services(site_id, service_id, active)
         VALUES($1, $2, $3)
@@ -11919,7 +12108,9 @@ app.listen(PORT, async () => {
   
   reconcilePeakerrApiKey({ silent: false }).catch(e => console.log('Peakerr 키 시작 점검:', e.message));
   reconcileSmmkingsApiKey({ silent: false }).catch(e => console.log('SMMKings 키 시작 점검:', e.message));
-  ensureSmmkingsSeedServices().catch(e => console.log('SMMKings 시드:', e.message));
+  ensureSmmkingsSeedServices()
+    .then(() => ensureIgnitrisKingsYoutubeViews())
+    .catch(e => console.log('SMMKings 시드:', e.message));
   
   // 🔄 주문 상태 자동 동기화 (5분마다 — Peakerr 취소·완료 즉시 반영)
   setInterval(async () => {
