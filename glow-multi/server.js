@@ -4589,7 +4589,6 @@ async function ensureIgnitrisKingsYoutubeViews() {
           description=$6
         WHERE id=$7
       `, [rate, min, max, refill, apiId, description, id]);
-      await linkIgnitrisOnlyService(id);
       updated++;
       continue;
     }
@@ -4652,7 +4651,6 @@ async function ensureIgnitrisPeakerrYoutubeViews() {
           description=$6
         WHERE id=$7
       `, [cost, min, max, refill, apiId, description, id]);
-      await linkIgnitrisOnlyService(id);
       updated++;
       continue;
     }
@@ -4686,19 +4684,24 @@ async function enrichIgnitrisYoutubeViewDescriptions() {
     FROM services WHERE active=1 AND id ~ '^(iyv|ipv)[0-9]'
   `)).rows;
   let n = 0;
-  for (const row of rows) {
-    if (String(row.description || '').includes('【상세 설명】')) continue;
-    const provider = normalizeProvider(row.provider) === 'smmkings' || String(row.id).startsWith('iyv') ? 'smmkings' : 'peakerr';
-    const remoteSvc = (provider === 'smmkings' ? smmkingsCatalogCache : peakerrCatalogCache).get(String(row.api_id || '')) || {
-      name: row.name, min: row.min, max: row.max, refill: Number(row.refill_guaranteed) === 1
-    };
-    const remote = await fetchPanelServiceDescription(provider, row.api_id);
-    const description = ignitrisYtViewDescription(remoteSvc, row.name, remote);
-    if (description && description !== row.description) {
-      await query(`UPDATE services SET description=$1 WHERE id=$2`, [description, row.id]);
-      n++;
+  const pending = rows.filter(row => !String(row.description || '').includes('【상세 설명】'));
+  let cursor = 0;
+  async function worker() {
+    while (cursor < pending.length) {
+      const row = pending[cursor++];
+      const provider = String(row.id).startsWith('iyv') ? 'smmkings' : 'peakerr';
+      const remoteSvc = (provider === 'smmkings' ? smmkingsCatalogCache : peakerrCatalogCache).get(String(row.api_id || '')) || {
+        name: row.name, min: row.min, max: row.max, refill: Number(row.refill_guaranteed) === 1
+      };
+      const remote = await fetchPanelServiceDescription(provider, row.api_id);
+      const description = ignitrisYtViewDescription(remoteSvc, row.name, remote);
+      if (description && description !== row.description) {
+        await query(`UPDATE services SET description=$1 WHERE id=$2`, [description, row.id]);
+        n++;
+      }
     }
   }
+  await Promise.all(Array.from({ length: 6 }, worker));
   if (n) {
     await syncServiceDescriptionFooters().catch(() => null);
     console.log(`▶ 이그니트리스 유튜브 조회수 상세설명 갱신: ${n}건`);
@@ -10658,9 +10661,9 @@ app.post('/api/super/sync-services', requireSuperAdmin, async (req, res) => {
 
 app.post('/api/super/import-ignitris-youtube', requireSuperAdmin, async (req, res) => {
   try {
-    const result = await ensureIgnitrisYoutubeViews();
+    ensureIgnitrisYoutubeViews().catch(e => console.log('이그니트리스 유튜브 조회수 수동:', e.message));
     const countR = await query(`SELECT COUNT(*)::int AS c FROM services WHERE active=1 AND id ~ '^(iyv|ipv)[0-9]'`);
-    res.json({ ok: true, ...result, activeIgnitrisOnly: countR.rows[0]?.c || 0 });
+    res.json({ ok: true, started: true, activeIgnitrisOnly: countR.rows[0]?.c || 0 });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
