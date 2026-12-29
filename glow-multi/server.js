@@ -5972,6 +5972,18 @@ async function fetchYoutubeViewCount(link) {
     console.log('유튜브 조회수 innertube:', e.message);
   }
   try {
+    const resp = await fetch(`https://returnyoutubedislikeapi.com/votes?videoId=${encodeURIComponent(id)}`, {
+      headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json' }
+    });
+    if (resp.ok) {
+      const data = await resp.json();
+      const n = parseInt(data?.viewCount, 10);
+      if (Number.isFinite(n) && n >= 0) return n;
+    }
+  } catch (e) {
+    console.log('유튜브 조회수 보조:', e.message);
+  }
+  try {
     const resp = await fetch(`https://www.youtube.com/watch?v=${encodeURIComponent(id)}`, {
       headers: { 'User-Agent': 'Mozilla/5.0', 'Accept-Language': 'en' }
     });
