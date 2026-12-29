@@ -4315,8 +4315,6 @@ async function showAdminCreditBank(){
   var el=ge('adminCreditBankText');
   if(el)el.textContent=bank||'계좌를 불러오지 못했습니다. 카카오톡으로 문의해 주세요.';
   box.style.display='block';
-  var note=ge('adminCreditNote');
-  if(note&&bank)note.innerHTML='💰 관리자 주문은 <strong>크레딧</strong>에서 차감됩니다. 크레딧이 없으면 먼저 입금하세요.<br><strong>'+escHtml(bank)+'</strong><br>입금 후 관리자 → 크레딧 요청에서 충전하세요.';
 }
 async function loadBankInfo(){
   try {

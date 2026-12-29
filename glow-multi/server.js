@@ -4584,8 +4584,8 @@ async function ensureIgnitrisKingsYoutubeViews() {
         description = ignitrisYtViewDescription(s, already.rows[0].name, '');
       }
       await query(`
-        UPDATE services SET rate=$1, min=$2, max=$3, active=1, refill_guaranteed=$4,
-          provider='smmkings', api_id=$5, inactive_note='', replace_service_id=NULL,
+        UPDATE services SET rate=$1, min=$2, max=$3, refill_guaranteed=$4,
+          provider='smmkings', api_id=$5,
           description=$6
         WHERE id=$7
       `, [rate, min, max, refill, apiId, description, id]);
@@ -4646,8 +4646,8 @@ async function ensureIgnitrisPeakerrYoutubeViews() {
         description = ignitrisYtViewDescription(s, already.rows[0].name, '');
       }
       await query(`
-        UPDATE services SET rate=$1, min=$2, max=$3, active=1, refill_guaranteed=$4,
-          provider='peakerr', api_id=$5, inactive_note='', replace_service_id=NULL,
+        UPDATE services SET rate=$1, min=$2, max=$3, refill_guaranteed=$4,
+          provider='peakerr', api_id=$5,
           description=$6
         WHERE id=$7
       `, [cost, min, max, refill, apiId, description, id]);
@@ -4709,13 +4709,132 @@ async function enrichIgnitrisYoutubeViewDescriptions() {
   return n;
 }
 
+function ignitrisYtViewGeo(row) {
+  const name = String(row?.name || '');
+  const desc = String(row?.description || '');
+  const m = name.match(/조회수 — ([^(\·]+)/);
+  const raw = (m ? m[1] : '').trim();
+  const low = raw.toLowerCase();
+  if (raw === '한국' || /korea/.test(low)) return '한국';
+  if (raw === '미국' || /usa|united states/.test(low)) return '미국';
+  if (raw === '일본' || /japan/.test(low)) return '일본';
+  if (!raw || raw === '글로벌' || /views|guaranteed|real active|no drop|shorts|worldwide|global/.test(low)) {
+    const dm = desc.match(/지역:\s*(\S+)/);
+    if (dm && ['한국', '미국', '일본', '글로벌'].includes(dm[1])) return dm[1];
+    return '글로벌';
+  }
+  const dm = desc.match(/지역:\s*(\S+)/);
+  if (dm && ['한국', '미국', '일본'].includes(dm[1])) return dm[1];
+  return raw || '글로벌';
+}
+
+function ignitrisYtViewKeepScore(row) {
+  const name = String(row?.name || '');
+  const desc = String(row?.description || '');
+  const low = `${name}\n${desc}`.toLowerCase();
+  const geo = ignitrisYtViewGeo(row);
+  const min = parseInt(row?.min, 10) || 0;
+  const rate = parseFloat(row?.rate) || 0;
+  const shorts = /쇼츠|shorts/.test(low);
+  if (/\bbot\b|fake/.test(low)) return -1;
+  if (/\blikes\b/.test(name.toLowerCase()) && !shorts) return -1;
+  if (!(rate > 0) || rate > 15) return -1;
+  if (min >= 20000) return -1;
+  if (min <= 1 && rate > 2) return -1;
+  if (/유지\s*1\s*[-~]\s*2|retention\s*:\s*1-2/.test(low)) return -1;
+  if (/drop rate\s*:\s*(10-100|[5-9]\d\s*[-~]\s*100|[7-9]\d\s*%|100\s*%)/.test(low)) return -1;
+  const core = geo === '한국' || geo === '글로벌' || geo === '미국' || geo === '일본';
+  if (!core) return -1;
+  const nonDrop = /평생|논드롭|non[- ]?drop|lifetime|90 days refill|리필\/보장:\s*(평생|있음)/.test(low);
+  const retention = /유지\s*(3|5|7|10|15)|retention\s*:\s*(3|5|7|10|15)/.test(low);
+  if (geo === '한국') {
+    if (nonDrop) return 80 + (shorts ? 10 : 0);
+    return -1;
+  }
+  if (shorts && nonDrop) return 70;
+  if (shorts && rate <= 4) return 40;
+  if (nonDrop) return 60;
+  if (geo === '글로벌' && retention && !/no refill|리필\/보장:\s*없음/.test(low)) return 35;
+  return -1;
+}
+
+function ignitrisYtViewClusterKey(row) {
+  const name = String(row?.name || '');
+  const desc = String(row?.description || '');
+  const low = `${name}\n${desc}`.toLowerCase();
+  const geo = ignitrisYtViewGeo(row);
+  const shorts = /쇼츠|shorts/.test(low) ? 'shorts' : 'views';
+  const src = /검색/.test(name) || /유입:\s*검색/.test(desc) ? 'search' : (/추천/.test(name) || /유입:\s*추천/.test(desc) ? 'suggest' : 'general');
+  const life = /평생|lifetime/.test(low) ? 'life' : (/논드롭|non[- ]?drop/.test(low) ? 'nondrop' : 'plain');
+  return `${geo}|${shorts}|${src}|${life}`;
+}
+
+async function pruneIgnitrisYoutubeViews() {
+  const rows = (await query(`
+    SELECT id, name, description, min, max, rate, active
+    FROM services WHERE id ~ '^(iyv|ipv)[0-9]'
+  `)).rows;
+  const ranked = rows
+    .map(row => ({ row, score: ignitrisYtViewKeepScore(row) }))
+    .filter(x => x.score >= 0)
+    .sort((a, b) => b.score - a.score || (parseFloat(a.row.rate) || 0) - (parseFloat(b.row.rate) || 0));
+  const kept = new Set();
+  const clusterCount = new Map();
+  for (const item of ranked) {
+    const key = ignitrisYtViewClusterKey(item.row);
+    const geo = ignitrisYtViewGeo(item.row);
+    const limit = geo === '한국' ? 4 : ( /쇼츠|shorts/i.test(item.row.name || '') ? 2 : 1 );
+    const n = clusterCount.get(key) || 0;
+    if (n >= limit) continue;
+    clusterCount.set(key, n + 1);
+    kept.add(item.row.id);
+  }
+  // 핵심 글로벌 평생/논드롭은 최소 몇 개는 남긴다
+  if (kept.size < 8) {
+    for (const item of ranked) {
+      if (kept.size >= 12) break;
+      kept.add(item.row.id);
+    }
+  }
+  let hidden = 0;
+  for (const row of rows) {
+    if (kept.has(row.id)) {
+      if (Number(row.active) !== 1) {
+        await query(`UPDATE services SET active=1, inactive_note='', replace_service_id=NULL WHERE id=$1`, [row.id]);
+      }
+      continue;
+    }
+    if (Number(row.active) === 1) {
+      await hideServiceWithNote(row.id, '품질이 낮거나 중복·불필요하여 판매를 중단했습니다.');
+      hidden++;
+    } else {
+      await query(`UPDATE site_services SET active=0 WHERE service_id=$1`, [row.id]);
+    }
+  }
+  await query(`
+    INSERT INTO site_services(site_id, service_id, active)
+    SELECT $1, id, 1 FROM services WHERE active=1 AND id ~ '^(iyv|ipv)[0-9]'
+    ON CONFLICT(site_id, service_id) DO UPDATE SET active=1
+  `, [IGNITRIS_SITE_ID]);
+  await query(`
+    UPDATE site_services SET active=0
+    WHERE service_id ~ '^(iyv|ipv)[0-9]'
+      AND (site_id <> $1 OR service_id NOT IN (SELECT id FROM services WHERE active=1 AND id ~ '^(iyv|ipv)[0-9]'))
+  `, [IGNITRIS_SITE_ID]);
+  console.log(`▶ 이그니트리스 유튜브 조회수 정리: 유지 ${kept.size} · 숨김 ${hidden}`);
+  return { kept: kept.size, hidden };
+}
+
 async function ensureIgnitrisYoutubeViews() {
   const kings = await ensureIgnitrisKingsYoutubeViews().catch(e => ({ error: e.message, added: 0, updated: 0 }));
   const peakerr = await ensureIgnitrisPeakerrYoutubeViews().catch(e => ({ error: e.message, added: 0, updated: 0 }));
   await restrictIgnitrisOnlyServices();
+  const pruned = await pruneIgnitrisYoutubeViews().catch(e => ({ error: e.message, kept: 0, hidden: 0 }));
   await syncServiceDescriptionFooters().catch(() => null);
-  enrichIgnitrisYoutubeViewDescriptions().catch(e => console.log('이그니트리스 상세설명:', e.message));
-  return { kings, peakerr };
+  enrichIgnitrisYoutubeViewDescriptions()
+    .then(() => pruneIgnitrisYoutubeViews())
+    .catch(e => console.log('이그니트리스 상세설명:', e.message));
+  return { kings, peakerr, pruned };
 }
 
 const SMMKINGS_KR_IMPORT_PLATFORMS = ['instagram', 'youtube', 'tiktok', 'threads', 'twitter', 'facebook', 'telegram'];
@@ -9285,7 +9404,7 @@ app.get('/api/admin/stats', requireAdmin, async (req, res) => {
     const validStatuses = `o.status NOT IN ('cancelled','canceled','failed','refunded','partial_refunded')`;
     let users, orders, pending;
     if (siteId) {
-      users   = await query(`SELECT COUNT(*) as c FROM users WHERE role=$1 AND site_id=$2`, ['user', siteId]);
+      users   = await query(`SELECT COUNT(*) as c FROM users WHERE role=$1 AND site_id=$2 AND COALESCE(status,'active') <> 'deleted'`, ['user', siteId]);
       orders  = await query(`SELECT COUNT(*) as c FROM orders WHERE site_id=$1`, [siteId]);
       pending = await query(`SELECT COUNT(*) as c FROM charges WHERE status=$1 AND site_id=$2`, ['pending', siteId]);
     } else {
@@ -11753,14 +11872,21 @@ app.post('/api/super/sites/reset-ops', requireSuperAdmin, async (req, res) => {
     const charges = await query(`DELETE FROM charges WHERE site_id=$1 RETURNING id`, [siteId]);
     await query(`DELETE FROM balance_logs WHERE site_id=$1`, [siteId]).catch(() => null);
     await query(`DELETE FROM credit_requests WHERE site_id=$1`, [siteId]).catch(() => null);
+    await query(`DELETE FROM activity_logs WHERE site_id=$1`, [siteId]).catch(() => null);
+    await query(`DELETE FROM password_resets WHERE site_id=$1`, [siteId]).catch(() => null);
+    const members = await query(
+      `DELETE FROM users WHERE site_id=$1 AND role NOT IN ('admin','partner','superadmin') RETURNING id`,
+      [siteId]
+    );
     await query(`UPDATE users SET balance=0, points=0 WHERE site_id=$1`, [siteId]);
     await query(`UPDATE sites SET credit=0 WHERE id=$1`, [siteId]);
     await logActivity('default', req.session.userId, '', '이그니트리스 운영 초기화', 'site', siteId,
-      `주문 ${orders.rowCount || 0} · 충전 ${charges.rowCount || 0} · 잔액/크레딧 0`);
+      `주문 ${orders.rowCount || 0} · 충전 ${charges.rowCount || 0} · 회원 ${members.rowCount || 0} · 잔액/크레딧 0`);
     res.json({
       ok: true,
       orders: orders.rowCount || 0,
       charges: charges.rowCount || 0,
+      members: members.rowCount || 0,
       credit: 0
     });
   } catch (e) { res.status(500).json({ error: e.message }); }
