@@ -2486,7 +2486,7 @@ async function cachedYoutubeViewCount(link) {
   const id = youtubeVideoIdFromLink(link);
   if (!id) return null;
   const hit = youtubeViewCache.get(id);
-  if (hit && Date.now() - hit.t < 20000) return hit.n;
+  if (hit && Date.now() - hit.t < 8000) return hit.n;
   const n = await fetchYoutubeViewCount(link);
   if (n != null) youtubeViewCache.set(id, { n, t: Date.now() });
   return n;
@@ -5955,30 +5955,40 @@ function youtubeVideoIdFromLink(link) {
   return m ? m[1] : '';
 }
 
+async function fetchYoutubeInnertubeViews(id, clientName, clientVersion, clientHeader) {
+  const resp = await fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'User-Agent': 'Mozilla/5.0',
+      'X-YouTube-Client-Name': String(clientHeader),
+      'X-YouTube-Client-Version': clientVersion
+    },
+    body: JSON.stringify({
+      context: { client: { clientName, clientVersion, hl: 'en', gl: 'US' } },
+      videoId: id
+    })
+  });
+  if (!resp.ok) return null;
+  const data = await resp.json();
+  const n = parseInt(data?.videoDetails?.viewCount, 10);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
 async function fetchYoutubeViewCount(link) {
   const id = youtubeVideoIdFromLink(link);
   if (!id) return null;
-  try {
-    const resp = await fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'User-Agent': 'Mozilla/5.0',
-        'X-YouTube-Client-Name': '1',
-        'X-YouTube-Client-Version': '2.20241201.00.00'
-      },
-      body: JSON.stringify({
-        context: { client: { clientName: 'WEB', clientVersion: '2.20241201.00.00', hl: 'en', gl: 'US' } },
-        videoId: id
-      })
-    });
-    if (resp.ok) {
-      const data = await resp.json();
-      const n = parseInt(data?.videoDetails?.viewCount, 10);
-      if (Number.isFinite(n) && n >= 0) return n;
+  for (const c of [
+    ['WEB', '2.20241201.00.00', 1],
+    ['ANDROID', '19.44.38', 3],
+    ['TVHTML5', '7.20241201.00.00', 7]
+  ]) {
+    try {
+      const n = await fetchYoutubeInnertubeViews(id, c[0], c[1], c[2]);
+      if (n != null) return n;
+    } catch (e) {
+      console.log('유튜브 조회수 innertube:', e.message);
     }
-  } catch (e) {
-    console.log('유튜브 조회수 innertube:', e.message);
   }
   try {
     const resp = await fetch(`https://returnyoutubedislikeapi.com/votes?videoId=${encodeURIComponent(id)}`, {
