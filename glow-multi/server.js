@@ -2509,7 +2509,11 @@ async function attachLiveOrderCounts(orders) {
       o.remains = qty;
       await query(`UPDATE orders SET remains=$1 WHERE id=$2 AND status='processing'`, [qty, o.id]).catch(() => null);
     }
-    if (start <= 0 && qty > 0) {
+    if (qty > 0 && o.status === 'processing' && rem >= qty) {
+      start = live;
+      o.starts_count = start;
+      await query(`UPDATE orders SET starts_count=$1 WHERE id=$2 AND status='processing'`, [start, o.id]).catch(() => null);
+    } else if (start <= 0 && qty > 0) {
       const delivered = rem < qty ? Math.max(0, qty - rem) : 0;
       start = Math.max(0, live - delivered);
       o.starts_count = start;
@@ -5957,9 +5961,14 @@ async function fetchYoutubeViewCount(link) {
   try {
     const resp = await fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'User-Agent': 'Mozilla/5.0' },
+      headers: {
+        'Content-Type': 'application/json',
+        'User-Agent': 'Mozilla/5.0',
+        'X-YouTube-Client-Name': '1',
+        'X-YouTube-Client-Version': '2.20241201.00.00'
+      },
       body: JSON.stringify({
-        context: { client: { clientName: 'WEB', clientVersion: '2.20241201.00.00', hl: 'en' } },
+        context: { client: { clientName: 'WEB', clientVersion: '2.20241201.00.00', hl: 'en', gl: 'US' } },
         videoId: id
       })
     });
