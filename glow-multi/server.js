@@ -447,8 +447,8 @@ async function initDB() {
     await query(`INSERT INTO sites(id,domain,name,logo,primary_color,accent_color,bank,margin,exrate,credit,super_margin)
       VALUES('ignitris','ignitris.co.kr','이그니트리스','💕','#7209B7','#B5179E','',40,1500,0,100)`);
   } else {
-    // 이그니트리스 본사 수익은 원가 대비 8%. 실제 도매가는 computeOrderAmounts에서 고정한다.
-    await query(`UPDATE sites SET super_margin=8 WHERE domain='ignitris.co.kr'`);
+    // 이그니트리스는 재판매가 아니라 직접 사용. 결제가는 원가+8%만.
+    await query(`UPDATE sites SET super_margin=8, margin=0 WHERE domain='ignitris.co.kr'`);
   }
 
   // 슈퍼어드민
@@ -2464,6 +2464,8 @@ function sanitizeOrderForClient(order, isSuperAdmin) {
 
 /** 회원 개별 마진 → 없으면 사이트 기본 마진 */
 function resolveSiteMargin(site, user) {
+  // 이그니트리스는 직접 사용 사이트라 추가 판매마진을 붙이지 않는다.
+  if (site && (String(site.id || '') === 'ignitris' || String(site.domain || '') === 'ignitris.co.kr')) return 0;
   if (user && user.margin != null && user.margin >= 0) return user.margin;
   return site ? (site.margin != null ? site.margin : 0) : 0;
 }
@@ -9731,7 +9733,7 @@ app.get('/api/admin/site-services', requireAdmin, async (req, res) => {
     }
     const globalSiteMgStr = await getGlobalSetting('global_site_margin');
     const globalSiteMg = parseFloat(globalSiteMgStr || '50');
-    const siteMg = site ? (site.margin != null ? site.margin : 0) : 0;
+    const siteMg = resolveSiteMargin(site);
     await ensureIgnitrisCostCatalogs(site);
     
     // 판매중(사이트 ON) 상품만 — 미판매·미작동은 목록에서 제외
