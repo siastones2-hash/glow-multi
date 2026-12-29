@@ -4796,20 +4796,25 @@ async function pruneIgnitrisYoutubeViews() {
       kept.add(item.row.id);
     }
   }
+  const keepIds = [...kept];
+  const hideIds = rows.filter(row => !kept.has(row.id)).map(row => row.id);
+  if (keepIds.length) {
+    await query(`
+      UPDATE services SET active=1, inactive_note='', replace_service_id=NULL
+      WHERE id = ANY($1)
+    `, [keepIds]);
+  }
   let hidden = 0;
-  for (const row of rows) {
-    if (kept.has(row.id)) {
-      if (Number(row.active) !== 1) {
-        await query(`UPDATE services SET active=1, inactive_note='', replace_service_id=NULL WHERE id=$1`, [row.id]);
-      }
-      continue;
-    }
-    if (Number(row.active) === 1) {
-      await hideServiceWithNote(row.id, '품질이 낮거나 중복·불필요하여 판매를 중단했습니다.');
-      hidden++;
-    } else {
-      await query(`UPDATE site_services SET active=0 WHERE service_id=$1`, [row.id]);
-    }
+  if (hideIds.length) {
+    const hid = await query(`
+      UPDATE services SET active=0,
+        inactive_note='품질이 낮거나 중복·불필요하여 판매를 중단했습니다.',
+        inactive_at=COALESCE(inactive_at, NOW())
+      WHERE id = ANY($1) AND active=1
+      RETURNING id
+    `, [hideIds]);
+    hidden = hid.rowCount || 0;
+    await query(`UPDATE site_services SET active=0 WHERE service_id = ANY($1)`, [hideIds]);
   }
   await query(`
     INSERT INTO site_services(site_id, service_id, active)
@@ -4826,6 +4831,7 @@ async function pruneIgnitrisYoutubeViews() {
 }
 
 async function ensureIgnitrisYoutubeViews() {
+  const prunedFirst = await pruneIgnitrisYoutubeViews().catch(e => ({ error: e.message, kept: 0, hidden: 0 }));
   const kings = await ensureIgnitrisKingsYoutubeViews().catch(e => ({ error: e.message, added: 0, updated: 0 }));
   const peakerr = await ensureIgnitrisPeakerrYoutubeViews().catch(e => ({ error: e.message, added: 0, updated: 0 }));
   await restrictIgnitrisOnlyServices();
@@ -4834,7 +4840,7 @@ async function ensureIgnitrisYoutubeViews() {
   enrichIgnitrisYoutubeViewDescriptions()
     .then(() => pruneIgnitrisYoutubeViews())
     .catch(e => console.log('이그니트리스 상세설명:', e.message));
-  return { kings, peakerr, pruned };
+  return { kings, peakerr, prunedFirst, pruned };
 }
 
 const SMMKINGS_KR_IMPORT_PLATFORMS = ['instagram', 'youtube', 'tiktok', 'threads', 'twitter', 'facebook', 'telegram'];
@@ -10780,9 +10786,10 @@ app.post('/api/super/sync-services', requireSuperAdmin, async (req, res) => {
 
 app.post('/api/super/import-ignitris-youtube', requireSuperAdmin, async (req, res) => {
   try {
+    const pruned = await pruneIgnitrisYoutubeViews();
     ensureIgnitrisYoutubeViews().catch(e => console.log('이그니트리스 유튜브 조회수 수동:', e.message));
     const countR = await query(`SELECT COUNT(*)::int AS c FROM services WHERE active=1 AND id ~ '^(iyv|ipv)[0-9]'`);
-    res.json({ ok: true, started: true, activeIgnitrisOnly: countR.rows[0]?.c || 0 });
+    res.json({ ok: true, started: true, pruned, activeIgnitrisOnly: countR.rows[0]?.c || 0 });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
