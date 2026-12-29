@@ -4,6 +4,9 @@
 <meta charset="UTF-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0"/>
 <title>__SITE_NAME__ — 채널 성장 플랫폼</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"/>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700;800&display=swap" rel="stylesheet"/>
 <!-- 첫 페인트부터 옛 화면 차단 (인트로 전용 · JS 전) -->
 <style id="boot-intro-css">
 html.boot-intro{background:__INTRO_BG__}
@@ -38,6 +41,7 @@ html.boot-intro.partner-intro-skip #pg-land.pg{display:block!important}
 <script>
 (function(){
   try{
+    document.documentElement.setAttribute('data-site','__SITE_ID__');
     if(sessionStorage.getItem('partner_intro_v2___SITE_ID__')){
       document.documentElement.classList.add('partner-intro-skip');
       document.documentElement.classList.remove('boot-intro');
@@ -625,6 +629,11 @@ html.boot-intro.partner-intro-skip #pg-land.pg{display:block!important}
 [data-theme="anonymous"] .kakao-float{filter:grayscale(.35) contrast(1.1)}
 
 html,body{min-height:100%;background:var(--bg);color:var(--tx);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;overflow-x:clip}
+html[data-site="ignitris"],
+html[data-site="ignitris"] body,
+html[data-site="ignitris"] body *{
+  font-family:'Noto Sans KR','Apple SD Gothic Neo','Malgun Gothic',sans-serif!important;
+}
 .gt{background:var(--g);-webkit-background-clip:text;-webkit-text-fill-color:transparent;background-clip:text}
 input,select,textarea{width:100%;padding:11px 13px;background:var(--w);border:1.5px solid var(--bd);border-radius:10px;font-size:14px;color:var(--tx);outline:none;font-family:inherit;-webkit-appearance:none}
 input[type="color"]{-webkit-appearance:auto;appearance:auto;padding:4px;height:44px;cursor:pointer}
@@ -3246,6 +3255,7 @@ async function loadSiteConfig(){
   SITE_CONFIG=d;
 
   document.documentElement.setAttribute('data-layout', d.uiLayout||'classic');
+  if(d.siteId) document.documentElement.setAttribute('data-site', d.siteId);
   applyPartnerAdminChrome();
 
   // CSS 변수 동적 업데이트

@@ -12461,7 +12461,9 @@ body{background:#050505!important;color:#E2E2E2!important}`,
     // HTML placeholder를 실제 값으로 치환 (모든 발생 위치)
     html = html.split('__SITE_NAME__').join(siteName);
     html = html.split('__SITE_LOGO__').join(siteLogo);
-    html = html.split('__SITE_ID__').join(String(site?.id || 'default').replace(/[<>"']/g, ''));
+    const siteIdAttr = String(site?.id || 'default').replace(/[<>"']/g, '');
+    html = html.split('__SITE_ID__').join(siteIdAttr);
+    html = html.replace('<html lang="ko" class="boot-intro">', `<html lang="ko" class="boot-intro" data-site="${siteIdAttr}">`);
     const introTag = isDefaultSite ? 'GLOW HEADQUARTERS' : 'CHANNEL GROWTH';
     const introSub = String(site?.slogan_sub || site?.slogan || '소셜 성장 · 마케팅 플랫폼')
       .replace(/[<>"']/g, '').slice(0, 48);
