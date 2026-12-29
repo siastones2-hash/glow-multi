@@ -5956,23 +5956,32 @@ function youtubeVideoIdFromLink(link) {
 }
 
 async function fetchYoutubeInnertubeViews(id, clientName, clientVersion, clientHeader) {
-  const resp = await fetch('https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'User-Agent': 'Mozilla/5.0',
-      'X-YouTube-Client-Name': String(clientHeader),
-      'X-YouTube-Client-Version': clientVersion
-    },
-    body: JSON.stringify({
-      context: { client: { clientName, clientVersion, hl: 'en', gl: 'US' } },
-      videoId: id
-    })
+  const body = JSON.stringify({
+    context: { client: { clientName, clientVersion, hl: 'en', gl: 'US' } },
+    videoId: id
   });
-  if (!resp.ok) return null;
-  const data = await resp.json();
-  const n = parseInt(data?.videoDetails?.viewCount, 10);
-  return Number.isFinite(n) && n >= 0 ? n : null;
+  for (const host of [
+    'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
+    'https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false'
+  ]) {
+    try {
+      const resp = await fetch(host, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'User-Agent': 'Mozilla/5.0',
+          'X-YouTube-Client-Name': String(clientHeader),
+          'X-YouTube-Client-Version': clientVersion
+        },
+        body
+      });
+      if (!resp.ok) continue;
+      const data = await resp.json();
+      const n = parseInt(data?.videoDetails?.viewCount, 10);
+      if (Number.isFinite(n) && n >= 0) return n;
+    } catch (_) {}
+  }
+  return null;
 }
 
 async function fetchYoutubeViewCount(link) {
@@ -5992,16 +6001,33 @@ async function fetchYoutubeViewCount(link) {
   }
   try {
     const resp = await fetch(`https://www.youtube.com/watch?v=${encodeURIComponent(id)}`, {
-      headers: { 'User-Agent': 'Mozilla/5.0', 'Accept-Language': 'en' }
+      headers: {
+        'User-Agent': 'Mozilla/5.0',
+        'Accept-Language': 'en',
+        Cookie: 'CONSENT=YES+1'
+      }
     });
-    if (!resp.ok) return null;
-    const html = await resp.text();
-    const m = html.match(/"viewCount":"(\d+)"/) || html.match(/"viewCount":(\d+)/);
-    if (!m) return null;
-    const n = parseInt(m[1], 10);
-    return Number.isFinite(n) && n >= 0 ? n : null;
+    if (resp.ok) {
+      const html = await resp.text();
+      const m = html.match(/"viewCount":"(\d+)"/) || html.match(/"viewCount":(\d+)/);
+      if (m) {
+        const n = parseInt(m[1], 10);
+        if (Number.isFinite(n) && n >= 0) return n;
+      }
+    }
   } catch (e) {
     console.log('유튜브 조회수 조회:', e.message);
+  }
+  try {
+    const resp = await fetch(`https://returnyoutubedislikeapi.com/votes?videoId=${encodeURIComponent(id)}`, {
+      headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json' }
+    });
+    if (!resp.ok) return null;
+    const data = await resp.json();
+    const n = parseInt(data?.viewCount, 10);
+    return Number.isFinite(n) && n >= 0 ? n : null;
+  } catch (e) {
+    console.log('유튜브 조회수 보조:', e.message);
     return null;
   }
 }
