@@ -470,14 +470,26 @@ async function initDB() {
     }
   }
 
-  // 이그니트리스 관리자 계정
-  const ignitrisAdmin = await query(`SELECT id FROM users WHERE email='ignitris@admin.com'`);
-  if (ignitrisAdmin.rows.length === 0) {
+  // 이그니트리스 관리자 계정 — 로그인 아이디 event2523
+  {
     const ignitrisSite = await query(`SELECT id FROM sites WHERE domain='ignitris.co.kr'`);
     if (ignitrisSite.rows.length > 0) {
+      const siteId = ignitrisSite.rows[0].id;
       const hash = bcrypt.hashSync('1234', 10);
-      await query(`INSERT INTO users(id,site_id,name,email,pw,role,balance) VALUES($1,$2,$3,$4,$5,$6,$7)`,
-        [require('crypto').randomUUID(), ignitrisSite.rows[0].id, '이그니트리스관리자', 'ignitris@admin.com', hash, 'admin', 0]);
+      const adminR = await query(
+        `SELECT id, email FROM users WHERE site_id=$1 AND role='admin' ORDER BY joined ASC`,
+        [siteId]
+      );
+      const takenR = await query(`SELECT id FROM users WHERE site_id=$1 AND email=$2`, [siteId, 'event2523']);
+      if (adminR.rows[0]) {
+        const admin = adminR.rows[0];
+        if (String(admin.email) !== 'event2523' && (!takenR.rows[0] || takenR.rows[0].id === admin.id)) {
+          await query(`UPDATE users SET email=$1, pw=$2, status='active' WHERE id=$3`, ['event2523', hash, admin.id]);
+        }
+      } else if (!takenR.rows[0]) {
+        await query(`INSERT INTO users(id,site_id,name,email,pw,role,balance) VALUES($1,$2,$3,$4,$5,$6,$7)`,
+          [require('crypto').randomUUID(), siteId, '이그니트리스관리자', 'event2523', hash, 'admin', 0]);
+      }
     }
   }
 
@@ -8223,7 +8235,7 @@ app.post('/api/login', async (req, res) => {
     // 🚦 로그인 시도 제한: IP+이메일 기준 분당 5회
     const ip = req.headers['x-forwarded-for'] || req.connection.remoteAddress || 'unknown';
     const { email, pw } = req.body;
-    if (!email || !pw) return res.json({ error: '이메일과 비밀번호를 입력하세요' });
+    if (!email || !pw) return res.json({ error: '아이디와 비밀번호를 입력하세요' });
     
     const rateCheck = await checkRateLimit(`login:${ip}:${email}`, 5);
     if (!rateCheck.ok) {
