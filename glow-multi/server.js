@@ -2529,6 +2529,12 @@ function computeOrderAmounts(svc, qtyNum, site, margins) {
     const sellPerUnit = Math.max(Math.round(sellPer1000 / 1000), 1);
     charge = sellPerUnit * qtyNum;
     apiCost = costRate / 1000 * qtyNum * (1 + superMg / 100);
+  } else if (isIgnitrisSite(site)) {
+    // 원가 100원이면 108원. 1개당 반올림으로 8%가 사라지지 않게 합계에서 계산한다.
+    const costKrw = costRate / 1000 * qtyNum * ex;
+    const payKrw = costKrw > 0 ? Math.max(1, Math.round(costKrw * IGNITRIS_HQ_MULT)) : 0;
+    charge = payKrw;
+    apiCost = ex > 0 ? payKrw / ex : 0;
   } else {
     const glowPricePer1000 = costRate * partnerHqMultiplier(site, superMg, globalSiteMg);
     const sellPer1000 = glowPricePer1000 * ex * (1 + siteMg / 100);
@@ -8626,11 +8632,15 @@ app.get('/api/services', async (req, res) => {
         baseCostPer1000 = glowPricePer1000; // 지인에게는 GLOW 판매가가 원가
       }
       
-      // 1개당 환산 (최소 1원 보장)
+      // 1개당 환산 (최소 1원 보장). 이그니트리스는 1,000개 합계의 8%를 유지한다.
       const originalCost = Math.max(Math.round(origPer1000 / 1000), 1);
       const supplyCost = Math.max(Math.round(supplyPer1000 / 1000), 1);
-      const sellPrice = Math.max(Math.round(sellPer1000 / 1000), 1);
-      const baseCost = Math.max(Math.round(baseCostPer1000 / 1000), 1);
+      const sellPrice = isIgnitrisSite(site)
+        ? Math.max(sellPer1000 / 1000, 0.001)
+        : Math.max(Math.round(sellPer1000 / 1000), 1);
+      const baseCost = isIgnitrisSite(site)
+        ? Math.max(baseCostPer1000 / 1000, 0.001)
+        : Math.max(Math.round(baseCostPer1000 / 1000), 1);
       
       if (isPartner || !isDefaultSite) {
         return sanitizeServiceForClient(s, {
@@ -11566,6 +11576,29 @@ app.post('/api/super/sites/fix-abnormal-credits', requireSuperAdmin, async (req,
     `);
     const fixed = await normalizeAbnormalCredits();
     res.json({ ok: true, fixed, sites: before.rows });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post('/api/super/sites/reset-ops', requireSuperAdmin, async (req, res) => {
+  try {
+    const siteId = String(req.body?.siteId || '');
+    if (siteId !== 'ignitris') return res.json({ error: '이 초기화는 이그니트리스만 가능합니다' });
+    const siteR = await query(`SELECT id, name FROM sites WHERE id=$1`, [siteId]);
+    if (!siteR.rows[0]) return res.json({ error: '사이트를 찾을 수 없습니다' });
+    const orders = await query(`DELETE FROM orders WHERE site_id=$1 RETURNING id`, [siteId]);
+    const charges = await query(`DELETE FROM charges WHERE site_id=$1 RETURNING id`, [siteId]);
+    await query(`DELETE FROM balance_logs WHERE site_id=$1`, [siteId]).catch(() => null);
+    await query(`DELETE FROM credit_requests WHERE site_id=$1`, [siteId]).catch(() => null);
+    await query(`UPDATE users SET balance=0 WHERE site_id=$1`, [siteId]);
+    await query(`UPDATE sites SET credit=0 WHERE id=$1`, [siteId]);
+    await logActivity('default', req.session.userId, '', '이그니트리스 운영 초기화', 'site', siteId,
+      `주문 ${orders.rowCount || 0} · 충전 ${charges.rowCount || 0} · 잔액/크레딧 0`);
+    res.json({
+      ok: true,
+      orders: orders.rowCount || 0,
+      charges: charges.rowCount || 0,
+      credit: 0
+    });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 

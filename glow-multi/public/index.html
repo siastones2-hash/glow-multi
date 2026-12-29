@@ -733,9 +733,9 @@ tr:last-child td{border-bottom:none}
   #pg-dash.on{flex-direction:row}
   .bnav{display:none}.topbar{display:none}
   .sb{width:220px;background:var(--w);border-right:1px solid var(--bd);display:flex!important;flex-direction:column;position:fixed;top:0;bottom:0;left:0;overflow-y:auto;z-index:60}
-  .dm{margin-left:220px;flex:1;display:flex;flex-direction:column;min-width:0;overflow-x:hidden}
+  .dm{margin-left:220px;flex:1;display:flex;flex-direction:column;min-width:0;overflow:visible}
   .dhdr{height:58px;padding:0 22px;display:flex!important;align-items:center;justify-content:space-between;background:rgba(250,250,250,.95);border-bottom:1px solid var(--bd);position:sticky;top:0;z-index:50}
-  .dbody{padding:22px 22px 32px;overflow-x:hidden;min-width:0}
+  .dbody{padding:22px 22px 32px;overflow:visible;min-width:0}
 }
 .sb{display:none}.dhdr{display:none}
 .si{display:flex;align-items:center;gap:9px;padding:10px 12px;border-radius:10px;font-size:13px;color:var(--tm);cursor:pointer;border:1px solid transparent;background:transparent;width:100%;text-align:left;font-family:inherit;font-weight:500}
@@ -752,7 +752,10 @@ tr:last-child td{border-bottom:none}
 .srow:active,.srow.sel{border-color:var(--p2);background:rgba(114,9,183,.04)}
 .spi{width:36px;height:36px;border-radius:9px;display:flex;align-items:center;justify-content:center;font-size:16px;flex-shrink:0;color:#fff;margin-top:2px}
 .ofc{background:var(--w);border:1px solid var(--bd);border-radius:16px;padding:18px;margin-top:14px}
-@media(min-width:900px){.ol{display:grid;grid-template-columns:1fr 280px;gap:16px;align-items:start;min-width:0}.ofc{margin-top:0;position:sticky;top:76px;min-width:0}}
+@media(min-width:900px){
+  .ol{display:grid;grid-template-columns:1fr 300px;gap:16px;align-items:start;min-width:0}
+  .ofc{margin-top:0;position:sticky;top:76px;min-width:0;max-height:calc(100vh - 92px);overflow-y:auto;z-index:20}
+}
 .osum{background:rgba(114,9,183,.05);border:1px solid var(--bd2);border-radius:10px;padding:13px;margin:13px 0}
 .osr{display:flex;justify-content:space-between;font-size:14px;margin-bottom:8px}
 .osr:last-child{margin:0;padding-top:10px;border-top:1px solid var(--bd2);font-weight:700;font-size:15px}
@@ -3806,12 +3809,37 @@ function renderSfBar(){
   }).join('');
 }
 function setFlt(f,el){FLT=f;document.querySelectorAll('#sfBar .sf').forEach(function(b){b.classList.remove('on')});el.classList.add('on');renderSvcList()}
+function isIgnitrisExactPay(){
+  return !!(SITE_CONFIG && (SITE_CONFIG.siteId==='ignitris' || /ignitris\.co\.kr$/i.test(location.hostname)));
+}
+function svcPayPer1K(s){
+  if(!s)return 0;
+  var aco=window._adminCreditOnly;
+  if(aco) return s.baseCostPer1K!=null?s.baseCostPer1K:Math.round((s.baseCost!=null?s.baseCost:s.sell||0)*1000);
+  return s.sellPer1K!=null?s.sellPer1K:Math.round((s.sell||0)*1000);
+}
+function orderPayKrw(s, qty){
+  qty=parseInt(qty,10)||0;
+  if(!s||!qty)return 0;
+  if(s && Number(s.min)===1 && Number(s.max)===1){
+    var pkg=window._adminCreditOnly?(s.baseCost!=null?s.baseCost:s.sell):s.sell;
+    return Math.round(pkg||0);
+  }
+  if(isIgnitrisExactPay()){
+    return Math.max(1, Math.round(svcPayPer1K(s)*qty/1000));
+  }
+  var unit=window._adminCreditOnly?(s.baseCost!=null?s.baseCost:s.sell):s.sell;
+  return Math.round((unit||0)*qty);
+}
 function _svcListPrice(s){
   var aco=window._adminCreditOnly;
   var unit=aco?(s.baseCost!=null?s.baseCost:s.sell):s.sell;
   // 수량1=패키지1회 (백링크 SEO 등) — 1개 가격이 곧 판매가
   if(s && Number(s.min)===1 && Number(s.max)===1){
     return {amount:Math.round(unit),label:aco?'크레딧/회':'/ 1회'};
+  }
+  if(isIgnitrisExactPay()){
+    return {amount:svcPayPer1K(s),label:aco?'크레딧/1K':'/ 1,000개'};
   }
   return {amount:Math.round(unit*1000),label:aco?'크레딧/1K':'/ 1,000개'};
 }
@@ -3861,7 +3889,10 @@ function selSvc(id){
   ge('o수량').min=SEL.min||1;
   calcPrice();renderSvcList();
   var ofc=document.querySelector('.ofc');
-  if(ofc&&window.innerWidth<900)ofc.scrollIntoView({behavior:'smooth',block:'start'});
+  if(ofc){
+    if(window.innerWidth<900) ofc.scrollIntoView({behavior:'smooth',block:'start'});
+    else ofc.scrollIntoView({behavior:'smooth',block:'nearest'});
+  }
 }
 function applyOrderEstimateUi(d){
   var warn=ge('oCreditWarn'), btn=ge('orderBtn');
@@ -3900,14 +3931,13 @@ function calcPrice(){
   if(aco){
     if(balRow)balRow.style.display='none';
     if(totLbl)totLbl.textContent='크레딧 차감(예상)';
-    var cpu=SEL.baseCost!=null?SEL.baseCost:SEL.sell;
-    ge('oTotal').textContent=qty?gf(Math.round(cpu*qty)):'₩0';
+    ge('oTotal').textContent=qty?gf(orderPayKrw(SEL, qty)):'₩0';
   }else{
     if(balRow)balRow.style.display='';
     if(balLbl)balLbl.textContent='내 잔액';
     if(totLbl)totLbl.textContent='총 결제';
     ge('oBal').textContent=gf(CUR.balance||0);
-    ge('oTotal').textContent=qty?gf(Math.round(SEL.sell*qty)):'₩0';
+    ge('oTotal').textContent=qty?gf(orderPayKrw(SEL, qty)):'₩0';
   }
   clearTimeout(window._estimateTimer);
   window._estimateTimer=setTimeout(refreshOrderEstimate,220);
@@ -3982,8 +4012,7 @@ function cartEsc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/<
 function cartSvc(sid){for(var i=0;i<SVCS.length;i++){if(SVCS[i].id===sid)return SVCS[i];}return null;}
 function cartItemPrice(it){
   var s=cartSvc(it.sid);if(!s)return 0;
-  var unit=window._adminCreditOnly?(s.baseCost!=null?s.baseCost:s.sell):s.sell;
-  return Math.round((unit||0)*(it.qty||0));
+  return orderPayKrw(s, it.qty||0);
 }
 function addToCart(){
   if(!SEL){toast('서비스를 선택하세요','err');return}
