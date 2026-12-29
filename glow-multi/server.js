@@ -5955,6 +5955,23 @@ async function fetchYoutubeViewCount(link) {
   const id = youtubeVideoIdFromLink(link);
   if (!id) return null;
   try {
+    const resp = await fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'User-Agent': 'Mozilla/5.0' },
+      body: JSON.stringify({
+        context: { client: { clientName: 'WEB', clientVersion: '2.20241201.00.00', hl: 'en' } },
+        videoId: id
+      })
+    });
+    if (resp.ok) {
+      const data = await resp.json();
+      const n = parseInt(data?.videoDetails?.viewCount, 10);
+      if (Number.isFinite(n) && n >= 0) return n;
+    }
+  } catch (e) {
+    console.log('유튜브 조회수 innertube:', e.message);
+  }
+  try {
     const resp = await fetch(`https://www.youtube.com/watch?v=${encodeURIComponent(id)}`, {
       headers: { 'User-Agent': 'Mozilla/5.0', 'Accept-Language': 'en' }
     });
