@@ -447,7 +447,8 @@ async function initDB() {
     await query(`INSERT INTO sites(id,domain,name,logo,primary_color,accent_color,bank,margin,exrate,credit,super_margin)
       VALUES('ignitris','ignitris.co.kr','이그니트리스','💕','#7209B7','#B5179E','',40,1500,0,100)`);
   } else {
-    await query(`UPDATE sites SET super_margin=100 WHERE domain='ignitris.co.kr'`);
+    // 이그니트리스 본사 수익은 원가 대비 8%. 실제 도매가는 computeOrderAmounts에서 고정한다.
+    await query(`UPDATE sites SET super_margin=8 WHERE domain='ignitris.co.kr'`);
   }
 
   // 슈퍼어드민
@@ -808,7 +809,7 @@ async function repairSiteServices(siteId, force = false, opts = {}) {
     `, [siteId, s.id]);
   }
   if (siteId !== IGNITRIS_SITE_ID) {
-    await query(`UPDATE site_services SET active=0 WHERE site_id=$1 AND service_id ~ '^iyv[0-9]'`, [siteId]);
+    await query(`UPDATE site_services SET active=0 WHERE site_id=$1 AND service_id ~ '^(iyv|ipv)[0-9]'`, [siteId]);
   }
   if (curatedOnly) {
     await query(`DELETE FROM site_services WHERE site_id=$1 AND service_id ~ '^(pk_|api_|svc_)'`, [siteId]);
@@ -2283,6 +2284,7 @@ async function buildOrderEstimate(req, sid, qtyNum) {
   const site = req.site;
   const userR = await query(`SELECT * FROM users WHERE id=$1`, [req.session.userId]);
   const user = userR.rows[0];
+  await ensureIgnitrisCostCatalogs(site);
   const margins = await getSiteMargins(site, user);
   const adminCreditOnly = site && site.id !== 'default' && ['admin', 'partner'].includes(user?.role || '');
   const { charge, orderCostKrw } = computeOrderAmounts(svc, qtyNum, site, margins);
@@ -2478,18 +2480,55 @@ async function getSiteMargins(site, user = null) {
   return { ex, superMg, globalSiteMg, siteMg };
 }
 
+/** 이그니트리스 본사 수익 = 공급 원가의 8%. 글로벌 사이트마진을 겹치지 않는다. */
+const IGNITRIS_HQ_MULT = 1.08;
+
+function isIgnitrisSite(site) {
+  return !!(site && (String(site.id || '') === 'ignitris' || String(site.domain || '') === 'ignitris.co.kr'));
+}
+
+function ignitrisSupplierUsdPer1k(svc) {
+  const apiId = String(svc?.api_id || '');
+  const prov = serviceProvider(svc);
+  if (apiId) {
+    const remote = (prov === 'smmkings' ? smmkingsCatalogCache : peakerrCatalogCache).get(apiId);
+    const raw = parseFloat(remote?.rate);
+    if (raw > 0) return raw;
+  }
+  return parseFloat(svc?.rate) || 0;
+}
+
+function pricingCostRate(svc, site) {
+  if (isIgnitrisSite(site)) return ignitrisSupplierUsdPer1k(svc);
+  return parseFloat(svc?.rate) || 0;
+}
+
+function partnerHqMultiplier(site, superMg, globalSiteMg) {
+  if (isIgnitrisSite(site)) return IGNITRIS_HQ_MULT;
+  return (1 + Number(superMg || 0) / 100) * (1 + Number(globalSiteMg || 0) / 100);
+}
+
+async function ensureIgnitrisCostCatalogs(site) {
+  if (!isIgnitrisSite(site)) return;
+  await Promise.all([
+    ensureSmmkingsCatalogLoaded().catch(() => null),
+    ensurePeakerrCatalogLoaded().catch(() => null)
+  ]);
+}
+
 /** 주문 금액·크레딧 차감액 계산 (서버 단일 진실) */
 function computeOrderAmounts(svc, qtyNum, site, margins) {
   const { ex, superMg, globalSiteMg, siteMg } = margins;
   const isDefaultSite = !site || site.id === 'default';
+  const costRate = pricingCostRate(svc, site);
   let charge, apiCost;
   if (isDefaultSite) {
-    const sellPer1000 = svc.rate * ex * (1 + superMg / 100) * (1 + siteMg / 100);
+    const sellPer1000 = costRate * ex * (1 + superMg / 100) * (1 + siteMg / 100);
     const sellPerUnit = Math.max(Math.round(sellPer1000 / 1000), 1);
     charge = sellPerUnit * qtyNum;
-    apiCost = svc.rate / 1000 * qtyNum * (1 + superMg / 100);
+    apiCost = costRate / 1000 * qtyNum * (1 + superMg / 100);
   } else {
-    const glowPricePer1000 = svc.rate * (1 + superMg / 100) * (1 + globalSiteMg / 100);
+    const glowPricePer1000 = costRate * partnerHqMultiplier(site, superMg, globalSiteMg);
     const sellPer1000 = glowPricePer1000 * ex * (1 + siteMg / 100);
     const sellPerUnit = Math.max(Math.round(sellPer1000 / 1000), 1);
     charge = sellPerUnit * qtyNum;
@@ -2515,12 +2554,13 @@ async function backfillPartnerOrderCosts() {
     `);
     let fixed = 0;
     for (const o of r.rows) {
-      const svcR = await query(`SELECT rate FROM services WHERE id=$1`, [o.sid]);
+      const svcR = await query(`SELECT * FROM services WHERE id=$1`, [o.sid]);
       if (!svcR.rows[0]) continue;
       const siteR = await query(`SELECT * FROM sites WHERE id=$1`, [o.site_id]);
+      await ensureIgnitrisCostCatalogs(siteR.rows[0]);
       const margins = await getSiteMargins(siteR.rows[0]);
       const { apiCost, orderCostKrw } = computeOrderAmounts(
-        { rate: parseFloat(svcR.rows[0].rate) }, o.qty, siteR.rows[0], margins);
+        svcR.rows[0], o.qty, siteR.rows[0], margins);
       if (apiCost <= 0 && orderCostKrw <= 0) continue;
       const isAdmin = ['admin', 'partner'].includes(o.role);
       await query(
@@ -2542,11 +2582,12 @@ async function fixLegacyPartnerAdminOrders() {
 async function computeCreditRefundUsd(order, refundPercent) {
   const pct = Math.min(Math.max(parseFloat(refundPercent) || 0, 0), 100) / 100;
   if (order.api_cost > 0) return order.api_cost * pct;
-  const svcR = await query(`SELECT rate FROM services WHERE id=$1`, [order.sid]);
+  const svcR = await query(`SELECT * FROM services WHERE id=$1`, [order.sid]);
   if (!svcR.rows[0]) return 0;
   const siteR = await query(`SELECT * FROM sites WHERE id=$1`, [order.site_id]);
+  await ensureIgnitrisCostCatalogs(siteR.rows[0]);
   const margins = await getSiteMargins(siteR.rows[0]);
-  const { apiCost } = computeOrderAmounts({ rate: svcR.rows[0].rate }, order.qty, siteR.rows[0], margins);
+  const { apiCost } = computeOrderAmounts(svcR.rows[0], order.qty, siteR.rows[0], margins);
   return apiCost * pct;
 }
 
@@ -2834,7 +2875,7 @@ function isCuratedServiceId(id) {
 /** 이그니트리스 전용 유튜브 조회수 확장 상품 */
 const IGNITRIS_SITE_ID = 'ignitris';
 function isIgnitrisOnlyServiceId(id) {
-  return /^iyv\d/i.test(String(id || ''));
+  return /^(iyv|ipv)\d/i.test(String(id || ''));
 }
 function siteMaySellService(siteId, serviceId) {
   if (!isIgnitrisOnlyServiceId(serviceId)) return true;
@@ -3030,11 +3071,11 @@ async function syncSmmkingsCatalog() {
       const newRateRaw = parseFloat(remote.rate);
       const seed = SMMKINGS_CURATED_SEEDS.find(x => x.id === glowSvc.id || String(x.api_id) === String(glowSvc.api_id));
       const ignOnly = isIgnitrisOnlyServiceId(glowSvc.id);
-      const marginMult = (seed || ignOnly) ? await getDefaultSellMarginMult() : 1;
+      const marginMult = seed ? await getDefaultSellMarginMult() : 1;
       const newRate = seed
         ? await glowRateForSmmkingsSeed(seed, marginMult)
         : ignOnly
-          ? await glowRateForSmmkingsSeed({ cost: newRateRaw }, marginMult)
+          ? newRateRaw
           : newRateRaw;
       const oldRate = parseFloat(glowSvc.rate);
       const pMin = Math.max(1, parseInt(remote.min, 10) || glowSvc.min || 1);
@@ -3587,6 +3628,7 @@ async function reconcileOrphanPeakerrOrders() {
         const svcR = await query(`SELECT * FROM services WHERE id=$1`, [o.sid]);
         const userR = await query(`SELECT * FROM users WHERE id=$1`, [o.uid]);
         if (siteR.rows[0] && svcR.rows[0] && userR.rows[0]) {
+          await ensureIgnitrisCostCatalogs(siteR.rows[0]);
           const margins = await getSiteMargins(siteR.rows[0]);
           const adminCredit = o.site_id !== 'default' && ['admin', 'partner'].includes(userR.rows[0].role);
           const { charge, apiCost, orderCostKrw } = computeOrderAmounts(svcR.rows[0], o.qty, siteR.rows[0], margins);
@@ -4372,10 +4414,10 @@ async function linkIgnitrisOnlyService(serviceId) {
 }
 
 async function restrictIgnitrisOnlyServices() {
-  await query(`UPDATE site_services SET active=0 WHERE service_id ~ '^iyv[0-9]' AND site_id <> $1`, [IGNITRIS_SITE_ID]);
+  await query(`UPDATE site_services SET active=0 WHERE service_id ~ '^(iyv|ipv)[0-9]' AND site_id <> $1`, [IGNITRIS_SITE_ID]);
   await query(`
     INSERT INTO site_services(site_id, service_id, active)
-    SELECT $1, id, 1 FROM services WHERE active=1 AND id ~ '^iyv[0-9]'
+    SELECT $1, id, 1 FROM services WHERE active=1 AND id ~ '^(iyv|ipv)[0-9]'
     ON CONFLICT(site_id, service_id) DO UPDATE SET active=1
   `, [IGNITRIS_SITE_ID]);
 }
@@ -4385,21 +4427,21 @@ async function ensureIgnitrisKingsYoutubeViews() {
   await ensureSmmkingsCatalogLoaded();
   if (smmkingsCatalogCache.size === 0) return { added: 0, skipped: true };
   const existingR = await query(`
-    SELECT id, api_id, provider FROM services
+    SELECT id, api_id, provider, active FROM services
     WHERE api_id IS NOT NULL AND TRIM(api_id) <> ''
   `);
   const existingKings = new Set(
     existingR.rows
-      .filter(r => normalizeProvider(r.provider) === 'smmkings')
+      .filter(r => normalizeProvider(r.provider) === 'smmkings' && Number(r.active) === 1 && !isIgnitrisOnlyServiceId(r.id))
       .map(r => String(r.api_id))
   );
   const usedNames = new Set(
     (await query(`SELECT name FROM services WHERE active=1`)).rows.map(r => String(r.name || '').trim())
   );
-  const marginMult = await getDefaultSellMarginMult();
-  let added = 0, updated = 0;
+  let added = 0, updated = 0, matched = 0;
   for (const s of smmkingsCatalogCache.values()) {
     if (!isKingsYoutubeViewService(s)) continue;
+    matched++;
     const apiId = String(s.service);
     const id = `iyv${apiId}`;
     const cost = parseFloat(s.rate || 0);
@@ -4407,7 +4449,7 @@ async function ensureIgnitrisKingsYoutubeViews() {
     const min = Math.max(1, parseInt(s.min, 10) || 10);
     const max = parseInt(s.max, 10) || 1000000;
     const refill = peakerrServiceHasRefill(s) ? 1 : 0;
-    const rate = await glowRateForSmmkingsSeed({ cost }, marginMult);
+    const rate = cost; // 이그니트리스 전용 — 공급 원가를 그대로 저장
     const already = await query(`SELECT id, name FROM services WHERE id=$1`, [id]);
     if (already.rows[0]) {
       await query(`
@@ -4435,8 +4477,73 @@ async function ensureIgnitrisKingsYoutubeViews() {
     added++;
   }
   await restrictIgnitrisOnlyServices();
-  if (added || updated) console.log(`▶ 이그니트리스 유튜브 조회수: 신규 ${added} · 갱신 ${updated}`);
-  return { added, updated };
+  if (added || updated) console.log(`▶ 이그니트리스 킹즈 유튜브 조회수: 대상 ${matched} · 신규 ${added} · 갱신 ${updated}`);
+  return { added, updated, matched };
+}
+
+/** Peakerr 유튜브 조회수 전체 — 이그니트리스에만 판매 */
+async function ensureIgnitrisPeakerrYoutubeViews() {
+  await ensurePeakerrCatalogLoaded();
+  if (peakerrCatalogCache.size === 0) return { added: 0, skipped: true };
+  const existingR = await query(`
+    SELECT id, api_id, provider, active FROM services
+    WHERE api_id IS NOT NULL AND TRIM(api_id) <> ''
+  `);
+  const existingPeakerr = new Set(
+    existingR.rows
+      .filter(r => normalizeProvider(r.provider) !== 'smmkings' && Number(r.active) === 1 && !isIgnitrisOnlyServiceId(r.id))
+      .map(r => String(r.api_id))
+  );
+  const usedNames = new Set(
+    (await query(`SELECT name FROM services WHERE active=1`)).rows.map(r => String(r.name || '').trim())
+  );
+  let added = 0, updated = 0, matched = 0;
+  for (const s of peakerrCatalogCache.values()) {
+    if (!isKingsYoutubeViewService(s)) continue;
+    matched++;
+    const apiId = String(s.service);
+    const id = `ipv${apiId}`;
+    const cost = parseFloat(s.rate || 0);
+    if (!(cost > 0)) continue;
+    const min = Math.max(1, parseInt(s.min, 10) || 10);
+    const max = parseInt(s.max, 10) || 1000000;
+    const refill = peakerrServiceHasRefill(s) ? 1 : 0;
+    const already = await query(`SELECT id, name FROM services WHERE id=$1`, [id]);
+    if (already.rows[0]) {
+      await query(`
+        UPDATE services SET rate=$1, min=$2, max=$3, active=1, refill_guaranteed=$4,
+          provider='peakerr', api_id=$5, inactive_note='', replace_service_id=NULL
+        WHERE id=$6
+      `, [cost, min, max, refill, apiId, id]);
+      await linkIgnitrisOnlyService(id);
+      updated++;
+      continue;
+    }
+    if (existingPeakerr.has(apiId)) continue;
+    const name = ignitrisYtViewDisplayName(s, usedNames);
+    const description = ignitrisYtViewDescription(s, name);
+    await query(`
+      INSERT INTO services(id,name,pl,rate,min,max,description,api_id,active,refill_guaranteed,provider)
+      VALUES($1,$2,'youtube',$3,$4,$5,$6,$7,1,$8,'peakerr')
+      ON CONFLICT(id) DO UPDATE SET
+        name=EXCLUDED.name, rate=EXCLUDED.rate, min=EXCLUDED.min, max=EXCLUDED.max,
+        description=EXCLUDED.description, api_id=EXCLUDED.api_id, active=1,
+        refill_guaranteed=EXCLUDED.refill_guaranteed, provider='peakerr'
+    `, [id, name, cost, min, max, description, apiId, refill]);
+    await linkIgnitrisOnlyService(id);
+    existingPeakerr.add(apiId);
+    added++;
+  }
+  await restrictIgnitrisOnlyServices();
+  if (added || updated) console.log(`▶ 이그니트리스 피커 유튜브 조회수: 대상 ${matched} · 신규 ${added} · 갱신 ${updated}`);
+  return { added, updated, matched };
+}
+
+async function ensureIgnitrisYoutubeViews() {
+  const kings = await ensureIgnitrisKingsYoutubeViews().catch(e => ({ error: e.message, added: 0, updated: 0 }));
+  const peakerr = await ensureIgnitrisPeakerrYoutubeViews().catch(e => ({ error: e.message, added: 0, updated: 0 }));
+  await restrictIgnitrisOnlyServices();
+  return { kings, peakerr };
 }
 
 const SMMKINGS_KR_IMPORT_PLATFORMS = ['instagram', 'youtube', 'tiktok', 'threads', 'twitter', 'facebook', 'telegram'];
@@ -6462,14 +6569,13 @@ async function syncPeakerrServices() {
         }
         // 지인 크레딧 복구
         if (o.site_id && o.site_id !== 'default') {
-          const svcR = await query(`SELECT rate FROM services WHERE id=$1`, [o.sid]);
+          const svcR = await query(`SELECT * FROM services WHERE id=$1`, [o.sid]);
           if (svcR.rows[0]) {
-            const superMgStr = await getGlobalSetting('super_margin');
-            const superMg = parseFloat(superMgStr || '50');
-            const globalSiteMgStr = await getGlobalSetting('global_site_margin');
-            const globalSiteMg = parseFloat(globalSiteMgStr || '50');
-            const creditRefund = svcR.rows[0].rate / 1000 * o.qty * (1 + superMg/100) * (1 + globalSiteMg/100);
-            await query(`UPDATE sites SET credit=credit+$1 WHERE id=$2`, [creditRefund, o.site_id]);
+            const siteR = await query(`SELECT * FROM sites WHERE id=$1`, [o.site_id]);
+            await ensureIgnitrisCostCatalogs(siteR.rows[0]);
+            const margins = await getSiteMargins(siteR.rows[0]);
+            const { apiCost } = computeOrderAmounts(svcR.rows[0], o.qty, siteR.rows[0], margins);
+            await query(`UPDATE sites SET credit=credit+$1 WHERE id=$2`, [apiCost, o.site_id]);
           }
         }
         await query(`UPDATE orders SET status='failed' WHERE id=$1`, [o.id]);
@@ -6522,9 +6628,10 @@ async function reconcileServiceCatalog(opts = {}) {
     const sync = await syncPeakerrServices();
     await syncSmmkingsCatalog().catch(e => console.log('SMMKings 동기화:', e.message));
     await ensureSmmkingsSeedServices().catch(e => console.log('SMMKings 시드:', e.message));
-    await ensureIgnitrisKingsYoutubeViews().catch(e => console.log('이그니트리스 유튜브 조회수:', e.message));
+    await ensureIgnitrisYoutubeViews().catch(e => console.log('이그니트리스 유튜브 조회수:', e.message));
     await pruneServiceCatalog({ maxPerPlatform: 28, notify: false }).catch(() => null);
     await reactivateCuratedSeedServices();
+    await ensureIgnitrisYoutubeViews().catch(e => console.log('이그니트리스 유튜브 조회수 재연결:', e.message));
     await upgradeEngagementSeedsFromPeakerr();
     await ensureFacebookViewsSeed().catch(() => null);
     const purged = await purgeUnsellableServices();
@@ -7461,6 +7568,7 @@ async function pruneServiceCatalog(opts = {}) {
   const toDeactivate = new Map();
   const mark = (id, reason, name) => {
     if (protectedIds.has(id) || toDeactivate.has(id)) return;
+    if (isIgnitrisOnlyServiceId(id)) return;
     if (isCuratedServiceId(id) && ['typeoverflow', 'overflow', 'autimport', 'namedup'].includes(reason)) return;
     toDeactivate.set(id, { reason, name });
   };
@@ -7482,9 +7590,9 @@ async function pruneServiceCatalog(opts = {}) {
   }
 
   const dupR = await query(`
-    SELECT api_id, array_agg(id) AS ids
+    SELECT COALESCE(provider,'peakerr') AS provider, api_id, array_agg(id) AS ids
     FROM services WHERE api_id IS NOT NULL AND api_id != '' AND active=1
-    GROUP BY api_id HAVING COUNT(*) > 1
+    GROUP BY COALESCE(provider,'peakerr'), api_id HAVING COUNT(*) > 1
   `);
   for (const dup of dupR.rows) {
     const rowsR = await query(`
@@ -8443,7 +8551,7 @@ app.get('/api/services', async (req, res) => {
       `, [site.id]);
       serviceRows = ssR.rows;
       serviceRows = filterPartnerServiceRows(serviceRows);
-      const totalActiveR = await query(`SELECT COUNT(*)::int AS c FROM services WHERE active=1 AND id !~ '^iyv[0-9]'`);
+      const totalActiveR = await query(`SELECT COUNT(*)::int AS c FROM services WHERE active=1 AND id !~ '^(iyv|ipv)[0-9]'`);
       const totalActive = totalActiveR.rows[0]?.c || 0;
       const minHealthy = Math.max(5, Math.floor(totalActive * 0.1));
       // site_services 없음/전체 OFF/깨진 상태(극소 활성) → 전체 노출 + 자동 복구
@@ -8457,12 +8565,13 @@ app.get('/api/services', async (req, res) => {
         serviceRows = serviceRows.filter(s => siteMaySellService(site.id, s.id));
       }
     } else {
-      const allR = await query(`SELECT * FROM services WHERE active=1 AND id !~ '^iyv[0-9]' ORDER BY id`);
+      const allR = await query(`SELECT * FROM services WHERE active=1 AND id !~ '^(iyv|ipv)[0-9]' ORDER BY id`);
       serviceRows = allR.rows;
     }
     const isSuperAdmin = svcPayload?.role === 'superadmin';
     const isPartner = req.session && req.session.role === 'partner';
     const isDefaultSite = !site || site.id === 'default';
+    await ensureIgnitrisCostCatalogs(site);
     
     // 🎯 플랫폼 우선순위 정렬 (한국 사용자 선호도 기반)
     // YouTube, Instagram, TikTok 먼저 → Twitter, Threads → 기타
@@ -8492,11 +8601,15 @@ app.get('/api/services', async (req, res) => {
       // - 지인 사이트: GLOW 판매가 × (1 + 지인마진) = 지인 고객가
       //   → 지인 입장에서는 GLOW 판매가가 "원가"처럼 보임
       
-      const origPer1000 = s.rate * ex; // Peakerr 원가 (원화/1000)
+      const costRate = pricingCostRate(s, site);
+      const origPer1000 = costRate * ex; // 공급 원가 (원화/1000)
       const supplyPer1000 = origPer1000 * (1 + superMg / 100); // 공급가 (원가 + 슈퍼마진)
       
       // GLOW 판매가 = 공급가 × (1 + 글로벌 사이트마진) - 지인에게는 이게 "원가"
-      const glowPricePer1000 = supplyPer1000 * (1 + globalSiteMg / 100);
+      // 이그니트리스는 본사 수익을 원가의 8%만 붙인다.
+      const glowPricePer1000 = isDefaultSite
+        ? supplyPer1000 * (1 + globalSiteMg / 100)
+        : origPer1000 * partnerHqMultiplier(site, superMg, globalSiteMg);
       
       let sellPer1000;
       let baseCostPer1000; // 지인 입장의 "원가"
@@ -8561,6 +8674,7 @@ app.post('/api/orders/cart-check', requireAuth, async (req, res) => {
     const site = req.site;
     const userR = await query(`SELECT * FROM users WHERE id=$1`, [req.session.userId]);
     const user = userR.rows[0];
+    await ensureIgnitrisCostCatalogs(site);
     const margins = await getSiteMargins(site, user);
     const adminCreditOnly = site && site.id !== 'default' && ['admin', 'partner'].includes(user?.role || '');
     const seen = new Set();
@@ -8662,6 +8776,7 @@ app.post('/api/orders', requireAuth, async (req, res) => {
     const site = req.site;
     const userR = await query(`SELECT * FROM users WHERE id=$1`, [req.session.userId]);
     const user = userR.rows[0];
+    await ensureIgnitrisCostCatalogs(site);
     const margins = await getSiteMargins(site, user);
     const isDefaultSite2 = !site || site.id === 'default';
     let { charge: calcCharge, apiCost, orderCostKrw } = computeOrderAmounts(svc, qtyNum, site, margins);
@@ -9617,10 +9732,11 @@ app.get('/api/admin/site-services', requireAdmin, async (req, res) => {
     const globalSiteMgStr = await getGlobalSetting('global_site_margin');
     const globalSiteMg = parseFloat(globalSiteMgStr || '50');
     const siteMg = site ? (site.margin != null ? site.margin : 0) : 0;
+    await ensureIgnitrisCostCatalogs(site);
     
     // 판매중(사이트 ON) 상품만 — 미판매·미작동은 목록에서 제외
     const r = await query(`
-      SELECT s.id, s.name, s.pl, s.rate, s.min, s.max, s.active as global_active,
+      SELECT s.id, s.name, s.pl, s.rate, s.min, s.max, s.api_id, s.provider, s.active as global_active,
         ss.active as site_active
       FROM services s
       INNER JOIN site_services ss ON s.id = ss.service_id AND ss.site_id = $1 AND ss.active = 1
@@ -9631,7 +9747,7 @@ app.get('/api/admin/site-services', requireAdmin, async (req, res) => {
     // 🔒 지인 보호: Peakerr 원가(rate) 숨기고 GLOW 판매가를 "원가"로 노출
     const hiddenServices = r.rows.map(s => {
       // GLOW 판매가 = 원가 × 슈퍼마진 × 글로벌사이트마진 (= 지인 입장의 "원가")
-      const glowPricePer1000 = s.rate * ex * (1 + superMg / 100) * (1 + globalSiteMg / 100);
+      const glowPricePer1000 = pricingCostRate(s, site) * ex * partnerHqMultiplier(site, superMg, globalSiteMg);
       const sellPer1000 = glowPricePer1000 * (1 + siteMg / 100);
       const baseCostPer1K = Math.max(Math.round(glowPricePer1000), 1);
       const sellPricePer1K = Math.max(Math.round(sellPer1000), 1);
@@ -9782,12 +9898,13 @@ app.get('/api/admin/settings', requireAdmin, async (req, res) => {
         const superMg = (site && site.super_margin >= 0) ? site.super_margin : parseFloat(superMgStr);
         const globalSiteMgStr = await getGlobalSetting('global_site_margin');
         const globalSiteMg = parseFloat(globalSiteMgStr || '50');
-        const svcs = await query(`SELECT id, name, rate, pl FROM services WHERE active=1 ORDER BY rate ASC LIMIT 5`);
+        await ensureIgnitrisCostCatalogs(site);
+        const svcs = await query(`SELECT id, name, rate, pl, api_id, provider FROM services WHERE active=1 ORDER BY rate ASC LIMIT 5`);
         supplyExamples = svcs.rows.map(s => ({
           name: s.name,
           pl: s.pl,
           // 🔒 지인에게 노출되는 "원가" = GLOW 판매가 (진짜 원가 + 슈퍼마진 + 글로벌 사이트마진)
-          supplyPer1000: Math.round(s.rate * ex * (1 + superMg / 100) * (1 + globalSiteMg / 100)),
+          supplyPer1000: Math.round(pricingCostRate(s, site) * ex * partnerHqMultiplier(site, superMg, globalSiteMg)),
         }));
       } catch(e) {}
     }
@@ -10364,6 +10481,14 @@ app.post('/api/super/sync-services', requireSuperAdmin, async (req, res) => {
     reconcileServiceCatalog({ notify: true }).catch(e => console.log(e));
     res.json({ ok: true, message: '상품 정리·동기화를 시작했습니다. 미작동·중복 상품은 숨기고 작동 상품만 남깁니다.' });
   } catch(e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post('/api/super/import-ignitris-youtube', requireSuperAdmin, async (req, res) => {
+  try {
+    const result = await ensureIgnitrisYoutubeViews();
+    const countR = await query(`SELECT COUNT(*)::int AS c FROM services WHERE active=1 AND id ~ '^(iyv|ipv)[0-9]'`);
+    res.json({ ok: true, ...result, activeIgnitrisOnly: countR.rows[0]?.c || 0 });
+  } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
 // 🆕 슈퍼관리자: Peakerr 핫상품 추가
@@ -12109,7 +12234,7 @@ app.listen(PORT, async () => {
   reconcilePeakerrApiKey({ silent: false }).catch(e => console.log('Peakerr 키 시작 점검:', e.message));
   reconcileSmmkingsApiKey({ silent: false }).catch(e => console.log('SMMKings 키 시작 점검:', e.message));
   ensureSmmkingsSeedServices()
-    .then(() => ensureIgnitrisKingsYoutubeViews())
+    .then(() => ensureIgnitrisYoutubeViews())
     .catch(e => console.log('SMMKings 시드:', e.message));
   
   // 🔄 주문 상태 자동 동기화 (5분마다 — Peakerr 취소·완료 즉시 반영)
