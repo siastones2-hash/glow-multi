@@ -3641,8 +3641,7 @@ async function enterDash(){
       var aEx=(dash.exrate&&dash.exrate>0)?dash.exrate:_globalExrate;
       var crKrw=dash.creditKrw!=null?dash.creditKrw:parseFloat(dash.credit||0)*aEx;
       window._partnerCreditKrw=crKrw;
-      var hbl2=ge('homeBalLabel');if(hbl2)hbl2.textContent='크레딧';
-      var sb=ge('stBal');if(sb)sb.textContent=gf(crKrw);
+      updBal();
     }
   }
   goTab('home');
@@ -3660,8 +3659,10 @@ async function doLogout(){
   CUR=null;showPg('pg-land');
 }
 function updBal(){
-  var b=gf(CUR.balance||0);
+  var aco=window._adminCreditOnly;
+  var b=aco&&window._partnerCreditKrw!=null?gf(window._partnerCreditKrw):gf(CUR.balance||0);
   ['hBal','mBal','stBal','chBal'].forEach(function(id){var el=ge(id);if(el)el.textContent=b});
+  var hbl=ge('homeBalLabel');if(hbl)hbl.textContent=aco?'크레딧':'잔액';
   // 포인트 업데이트
   var pts = CUR.points||0;
   ['stPoints','myPoints'].forEach(function(id){var el=ge(id);if(el)el.textContent=pts.toLocaleString()+'P'});

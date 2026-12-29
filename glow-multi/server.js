@@ -11750,7 +11750,7 @@ app.post('/api/super/sites/reset-ops', requireSuperAdmin, async (req, res) => {
     const charges = await query(`DELETE FROM charges WHERE site_id=$1 RETURNING id`, [siteId]);
     await query(`DELETE FROM balance_logs WHERE site_id=$1`, [siteId]).catch(() => null);
     await query(`DELETE FROM credit_requests WHERE site_id=$1`, [siteId]).catch(() => null);
-    await query(`UPDATE users SET balance=0 WHERE site_id=$1`, [siteId]);
+    await query(`UPDATE users SET balance=0, points=0 WHERE site_id=$1`, [siteId]);
     await query(`UPDATE sites SET credit=0 WHERE id=$1`, [siteId]);
     await logActivity('default', req.session.userId, '', '이그니트리스 운영 초기화', 'site', siteId,
       `주문 ${orders.rowCount || 0} · 충전 ${charges.rowCount || 0} · 잔액/크레딧 0`);
