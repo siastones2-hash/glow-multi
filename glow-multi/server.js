@@ -9548,7 +9548,7 @@ async function placeOrderHandler(req, res, ctx) {
 
 app.get('/api/orders/my', requireAuth, async (req, res) => {
   try {
-    await syncActiveOrdersForUser(req.session.userId).catch(() => null);
+    syncActiveOrdersForUser(req.session.userId).catch(() => null);
     const r = await query(`SELECT * FROM orders WHERE uid=$1 ORDER BY created DESC`, [req.session.userId]);
     const isSuper = req.session.role === 'superadmin';
     res.json(r.rows.map(o => sanitizeOrderForClient(o, isSuper)));
