@@ -4484,7 +4484,10 @@ function _orderProgressCell(o){
   var s=start||0;
   var live=o.live_count!=null?parseInt(o.live_count,10):null;
   var cur=(live!=null&&isFinite(live))?live:(s+delivered);
-  if(live!=null&&isFinite(live)&&s>0) delivered=Math.max(0, live-s);
+  if(live!=null&&isFinite(live)){
+    if(s<=0||live>s+qty+500) s=Math.max(0, live-delivered);
+    delivered=Math.max(0, cur-s);
+  }
   var goal=s+qty;
   if(o.status==='completed'&&!(live!=null&&isFinite(live))){cur=goal;delivered=qty;rem=0}
   var h='<div style="line-height:1.4;font-size:11px">';
