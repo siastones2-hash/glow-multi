@@ -4399,15 +4399,122 @@ function ignitrisYtViewDisplayName(s, usedNames) {
   return name;
 }
 
-function ignitrisYtViewDescription(s, displayName) {
-  const low = `${s?.name || ''} ${displayName || ''}`.toLowerCase();
+const panelDescCache = new Map();
+const panelDescCookie = {};
+
+function decodeHtmlEntities(raw) {
+  return String(raw || '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n) || 0));
+}
+
+function htmlServiceDescToText(raw) {
+  let t = decodeHtmlEntities(raw);
+  t = t.replace(/<br\s*\/?>/gi, '\n');
+  t = t.replace(/<\/(div|p|li|h[1-6]|tr|section|article)>/gi, '\n');
+  t = t.replace(/<[^>]+>/g, ' ');
+  t = t.replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n').trim();
+  return stripSupplierBrand(t).slice(0, 3500);
+}
+
+async function ensurePanelDescCookie(provider) {
+  if (panelDescCookie[provider] != null) return panelDescCookie[provider];
+  const host = PANEL_HOSTS[provider];
+  if (!host) {
+    panelDescCookie[provider] = '';
+    return '';
+  }
+  try {
+    const resp = await fetch(`https://${host}/services`, { headers: { 'User-Agent': 'Mozilla/5.0' } });
+    const cookies = typeof resp.headers.getSetCookie === 'function' ? resp.headers.getSetCookie() : [];
+    panelDescCookie[provider] = cookies.map(c => String(c).split(';')[0]).filter(Boolean).join('; ');
+  } catch (e) {
+    panelDescCookie[provider] = '';
+  }
+  return panelDescCookie[provider];
+}
+
+async function fetchPanelServiceDescription(provider, apiId) {
+  const key = `${provider}:${apiId}`;
+  if (panelDescCache.has(key)) return panelDescCache.get(key);
+  const host = PANEL_HOSTS[provider];
+  if (!host || !apiId) return '';
+  try {
+    const cookie = await ensurePanelDescCookie(provider);
+    const resp = await fetch(`https://${host}/services/get-service-description/${encodeURIComponent(apiId)}`, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0',
+        Accept: 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+        Referer: `https://${host}/services`,
+        ...(cookie ? { Cookie: cookie } : {})
+      }
+    });
+    if (!resp.ok) {
+      panelDescCache.set(key, '');
+      return '';
+    }
+    const data = await resp.json();
+    const text = htmlServiceDescToText(data && data.description);
+    panelDescCache.set(key, text);
+    return text;
+  } catch (e) {
+    panelDescCache.set(key, '');
+    return '';
+  }
+}
+
+function ignitrisYtViewDescription(s, displayName, remoteText) {
+  const raw = decodeHtmlEntities(`${s?.name || ''} ${s?.category || ''} ${displayName || ''}`);
+  const low = raw.toLowerCase();
+  const lines = [];
+  const type = /short/.test(low) || /쇼츠/.test(displayName || '')
+    ? '유튜브 쇼츠 조회수'
+    : (/\bauto\b/.test(low) || /자동 조회수/.test(displayName || '') ? '유튜브 자동 조회수' : '유튜브 영상 조회수');
+  lines.push(`${type} 상품입니다.`);
+  lines.push(`지역: ${ignitrisYtViewGeoKo(raw)}`);
+  if (/unique/.test(low)) lines.push('특징: 고유(Unique) 조회수');
+  if (/real\s*&\s*active|real and active/.test(low)) lines.push('품질: 실제 활성 유입');
+  if (/mobile/.test(low)) lines.push('유입: 모바일');
+  if (/monetiz|ads-?enabled|수익/.test(low)) lines.push('수익화 영상에 맞춘 상품');
+  if (/\bsearch\b/.test(low)) lines.push('유입: 검색');
+  if (/suggest/.test(low)) lines.push('유입: 추천 영상');
+  if (/watch\s*page/.test(low)) lines.push('시청 페이지 조회로 들어갑니다');
+  if (/retention/.test(low)) {
+    const rm = low.match(/(\d+\s*[-~]\s*\d+|\d+)\s*(?:min|minute)/);
+    lines.push(rm ? `시청 유지: ${rm[1].replace(/\s/g, '')}분` : '시청 유지 시간이 있는 상품');
+  }
+  if (/lifetime|life\s*time/.test(low)) lines.push('유지: 평생');
+  if (/non[- ]?drop|no drop/.test(low)) lines.push('드롭: 논드롭');
+  if (/instant/.test(low)) lines.push('시작: 즉시');
+  if (s?.dripfeed) lines.push('분할 주문: 가능');
+  if (s?.cancel) lines.push('취소: 가능');
+  const refill = peakerrServiceHasRefill(s) || !!s?.refill;
+  lines.push(refill ? '리필/보장: 있음' : '리필/보장: 없음');
+  const min = parseInt(s?.min, 10) || 0;
+  const max = parseInt(s?.max, 10) || 0;
+  if (min || max) lines.push(`주문 수량: 최소 ${min.toLocaleString()}개 ~ 최대 ${max.toLocaleString()}개`);
   if (/\bauto\b/.test(low) || /자동 조회수/.test(displayName || '')) {
-    return '채널에 새 영상이 올라오면 조회수가 자동으로 들어가도록 설정하는 상품입니다. 채널 URL 또는 대표 영상 링크를 입력하세요.';
+    lines.push('채널에 새 영상이 올라오면 조회수가 자동으로 들어가도록 설정합니다. 채널 URL 또는 대표 영상 링크를 입력하세요.');
+  } else if (/short|쇼츠/.test(low)) {
+    lines.push('공개된 쇼츠 링크를 입력하세요. 영상은 주문 중에도 공개 상태를 유지해야 합니다.');
+  } else {
+    lines.push('watch?v= 또는 youtu.be 형태의 공개 영상 링크를 입력하세요. 영상은 주문 중에도 공개 상태를 유지해야 합니다.');
   }
-  if (/short|쇼츠/.test(low) || /쇼츠/.test(displayName || '')) {
-    return '유튜브 쇼츠 조회수를 올려 드립니다. 공개된 쇼츠 링크를 입력하세요.';
-  }
-  return '유튜브 영상 조회수를 올려 드립니다. watch?v= 또는 youtu.be 형태의 공개 영상 링크를 입력하세요.';
+  let out = lines.join('\n');
+  const remote = String(remoteText || '').trim();
+  if (remote) out += `\n\n【상세 설명】\n${remote}`;
+  return out;
+}
+
+function ignitrisDescNeedsDetail(desc) {
+  const t = String(desc || '');
+  return !t.includes('주문 수량:');
 }
 
 async function linkIgnitrisOnlyService(serviceId) {
@@ -4458,20 +4565,25 @@ async function ensureIgnitrisKingsYoutubeViews() {
     const max = parseInt(s.max, 10) || 1000000;
     const refill = peakerrServiceHasRefill(s) ? 1 : 0;
     const rate = cost; // 이그니트리스 전용 — 공급 원가를 그대로 저장
-    const already = await query(`SELECT id, name FROM services WHERE id=$1`, [id]);
+    const already = await query(`SELECT id, name, description FROM services WHERE id=$1`, [id]);
     if (already.rows[0]) {
+      let description = already.rows[0].description || '';
+      if (ignitrisDescNeedsDetail(description)) {
+        description = ignitrisYtViewDescription(s, already.rows[0].name, '');
+      }
       await query(`
         UPDATE services SET rate=$1, min=$2, max=$3, active=1, refill_guaranteed=$4,
-          provider='smmkings', api_id=$5, inactive_note='', replace_service_id=NULL
-        WHERE id=$6
-      `, [rate, min, max, refill, apiId, id]);
+          provider='smmkings', api_id=$5, inactive_note='', replace_service_id=NULL,
+          description=$6
+        WHERE id=$7
+      `, [rate, min, max, refill, apiId, description, id]);
       await linkIgnitrisOnlyService(id);
       updated++;
       continue;
     }
     if (existingKings.has(apiId)) continue; // 이미 본 카탈로그에 있는 동일 공급코드는 기존 상품 유지
     const name = ignitrisYtViewDisplayName(s, usedNames);
-    const description = ignitrisYtViewDescription(s, name);
+    const description = ignitrisYtViewDescription(s, name, '');
     await query(`
       INSERT INTO services(id,name,pl,rate,min,max,description,api_id,active,refill_guaranteed,provider)
       VALUES($1,$2,'youtube',$3,$4,$5,$6,$7,1,$8,'smmkings')
@@ -4516,20 +4628,25 @@ async function ensureIgnitrisPeakerrYoutubeViews() {
     const min = Math.max(1, parseInt(s.min, 10) || 10);
     const max = parseInt(s.max, 10) || 1000000;
     const refill = peakerrServiceHasRefill(s) ? 1 : 0;
-    const already = await query(`SELECT id, name FROM services WHERE id=$1`, [id]);
+    const already = await query(`SELECT id, name, description FROM services WHERE id=$1`, [id]);
     if (already.rows[0]) {
+      let description = already.rows[0].description || '';
+      if (ignitrisDescNeedsDetail(description)) {
+        description = ignitrisYtViewDescription(s, already.rows[0].name, '');
+      }
       await query(`
         UPDATE services SET rate=$1, min=$2, max=$3, active=1, refill_guaranteed=$4,
-          provider='peakerr', api_id=$5, inactive_note='', replace_service_id=NULL
-        WHERE id=$6
-      `, [cost, min, max, refill, apiId, id]);
+          provider='peakerr', api_id=$5, inactive_note='', replace_service_id=NULL,
+          description=$6
+        WHERE id=$7
+      `, [cost, min, max, refill, apiId, description, id]);
       await linkIgnitrisOnlyService(id);
       updated++;
       continue;
     }
     if (existingPeakerr.has(apiId)) continue;
     const name = ignitrisYtViewDisplayName(s, usedNames);
-    const description = ignitrisYtViewDescription(s, name);
+    const description = ignitrisYtViewDescription(s, name, '');
     await query(`
       INSERT INTO services(id,name,pl,rate,min,max,description,api_id,active,refill_guaranteed,provider)
       VALUES($1,$2,'youtube',$3,$4,$5,$6,$7,1,$8,'peakerr')
@@ -4547,10 +4664,42 @@ async function ensureIgnitrisPeakerrYoutubeViews() {
   return { added, updated, matched };
 }
 
+async function enrichIgnitrisYoutubeViewDescriptions() {
+  await Promise.all([
+    ensureSmmkingsCatalogLoaded().catch(() => null),
+    ensurePeakerrCatalogLoaded().catch(() => null)
+  ]);
+  const rows = (await query(`
+    SELECT id, name, description, api_id, provider, min, max, refill_guaranteed
+    FROM services WHERE active=1 AND id ~ '^(iyv|ipv)[0-9]'
+  `)).rows;
+  let n = 0;
+  for (const row of rows) {
+    if (String(row.description || '').includes('【상세 설명】')) continue;
+    const provider = normalizeProvider(row.provider) === 'smmkings' || String(row.id).startsWith('iyv') ? 'smmkings' : 'peakerr';
+    const remoteSvc = (provider === 'smmkings' ? smmkingsCatalogCache : peakerrCatalogCache).get(String(row.api_id || '')) || {
+      name: row.name, min: row.min, max: row.max, refill: Number(row.refill_guaranteed) === 1
+    };
+    const remote = await fetchPanelServiceDescription(provider, row.api_id);
+    const description = ignitrisYtViewDescription(remoteSvc, row.name, remote);
+    if (description && description !== row.description) {
+      await query(`UPDATE services SET description=$1 WHERE id=$2`, [description, row.id]);
+      n++;
+    }
+  }
+  if (n) {
+    await syncServiceDescriptionFooters().catch(() => null);
+    console.log(`▶ 이그니트리스 유튜브 조회수 상세설명 갱신: ${n}건`);
+  }
+  return n;
+}
+
 async function ensureIgnitrisYoutubeViews() {
   const kings = await ensureIgnitrisKingsYoutubeViews().catch(e => ({ error: e.message, added: 0, updated: 0 }));
   const peakerr = await ensureIgnitrisPeakerrYoutubeViews().catch(e => ({ error: e.message, added: 0, updated: 0 }));
   await restrictIgnitrisOnlyServices();
+  await syncServiceDescriptionFooters().catch(() => null);
+  enrichIgnitrisYoutubeViewDescriptions().catch(e => console.log('이그니트리스 상세설명:', e.message));
   return { kings, peakerr };
 }
 
@@ -8646,8 +8795,8 @@ app.get('/api/services', async (req, res) => {
         return sanitizeServiceForClient(s, {
           sell: sellPrice,
           baseCost,
-          sellPer1K: Math.max(Math.round(sellPer1000), 1),
-          baseCostPer1K: Math.max(Math.round(baseCostPer1000), 1),
+          sellPer1K: isIgnitrisSite(site) ? Math.max(Math.round(sellPer1000 * 100) / 100, 0.01) : Math.max(Math.round(sellPer1000), 1),
+          baseCostPer1K: isIgnitrisSite(site) ? Math.max(Math.round(baseCostPer1000 * 100) / 100, 0.01) : Math.max(Math.round(baseCostPer1000), 1),
           isPartnerView: true
         });
       }

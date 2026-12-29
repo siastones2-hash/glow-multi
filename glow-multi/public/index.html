@@ -624,7 +624,7 @@ html.boot-intro.partner-intro-skip #pg-land.pg{display:block!important}
 [data-theme="anonymous"] .hero h1{letter-spacing:-.02em;font-weight:700}
 [data-theme="anonymous"] .kakao-float{filter:grayscale(.35) contrast(1.1)}
 
-html,body{min-height:100%;background:var(--bg);color:var(--tx);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;overflow-x:hidden}
+html,body{min-height:100%;background:var(--bg);color:var(--tx);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;overflow-x:clip}
 .gt{background:var(--g);-webkit-background-clip:text;-webkit-text-fill-color:transparent;background-clip:text}
 input,select,textarea{width:100%;padding:11px 13px;background:var(--w);border:1.5px solid var(--bd);border-radius:10px;font-size:14px;color:var(--tx);outline:none;font-family:inherit;-webkit-appearance:none}
 input[type="color"]{-webkit-appearance:auto;appearance:auto;padding:4px;height:44px;cursor:pointer}
@@ -695,7 +695,7 @@ tr:last-child td{border-bottom:none}
 .ops-home-hint-s{font-size:11px;color:var(--tl);margin-top:3px}
 .ops-home-hint-a{font-size:11px;font-weight:700;color:var(--p2);flex-shrink:0}
 .pg{display:none}.pg.on{display:block}
-#pg-dash.on{display:flex;flex-direction:column;min-height:100vh;overflow-x:hidden}
+#pg-dash.on{display:flex;flex-direction:column;min-height:100vh;overflow:visible}
 #pg-auth.on{display:flex;min-height:100vh;background:linear-gradient(160deg,#faf5ff,#fdf2ff);align-items:center;justify-content:center;padding:20px}
 .lnav{position:sticky;top:0;z-index:100;height:58px;padding:0 16px;display:flex;justify-content:space-between;align-items:center;background:rgba(250,250,250,.95);backdrop-filter:blur(20px);border-bottom:1px solid var(--bd)}
 .brand{display:flex;align-items:center;gap:8px}
@@ -1608,6 +1608,7 @@ body.partner-intro-lock #pg-dash{visibility:hidden!important}
               <div class="osr" id="oBalRow"><span style="color:var(--tm);font-weight:300" id="oBalLabel">내 잔액</span><span id="oBal">-</span></div>
               <div class="osr"><span id="oTotalLabel">총 결제</span><span class="gt" style="font-size:17px;font-weight:800" id="oTotal">₩0</span></div>
             </div>
+            <div id="oPriceDetail" style="display:none;margin:-4px 0 12px;padding:10px 12px;background:#faf7ff;border:1px solid var(--bd);border-radius:10px;font-size:11px;line-height:1.65;color:var(--tm)"></div>
             <div id="oCreditWarn" style="display:none;background:rgba(255,80,80,.08);border:1px solid rgba(255,80,80,.25);border-radius:10px;padding:11px 13px;margin:0 0 12px;font-size:12px;line-height:1.55;color:var(--wn)"></div>
             <button class="bp bpf" id="orderBtn" onclick="placeOrder()">✨ 주문하기</button>
             <button class="bo bpf" id="cartAddBtn" onclick="addToCart()" style="margin-top:8px">🛒 장바구니 담기</button>
@@ -2711,6 +2712,15 @@ function _partnerMsg(s){
   return t||'처리할 수 없습니다';
 }
 function gf(v){return'₩'+Math.round(v||0).toLocaleString()}
+function gfDetail(v){
+  var n=Number(v)||0;
+  var abs=Math.abs(n);
+  var digits=abs>=100?(Math.abs(n-Math.round(n))<0.001?0:2):(abs>=1?2:3);
+  return '₩'+n.toLocaleString('ko-KR',{minimumFractionDigits:digits,maximumFractionDigits:digits});
+}
+function escHtml(t){
+  return String(t||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
 function fd(s){
   if(!s)return '-';
   // DB는 UTC로 저장됨 → 한국 시간(KST, +9h)으로 변환해 표시
@@ -3788,7 +3798,7 @@ function _openTab(tab){
   var ti={home:'대시보드',order:'서비스 주문',orders:'주문 내역',charge:'잔액 충전',profile:'내 정보',관리자:'관리자',super:'슈퍼관리자'};
   var dh=ge('dhTitle');if(dh)dh.textContent=ti[tab]||'';
   if(tab==='orders')loadOrders();
-  if(tab==='order'){refreshOrderEstimate();renderCart();}
+  if(tab==='order'){refreshOrderEstimate();renderCart();pinOrderPanel();}
   if(tab==='charge'){refreshMe();loadChargeHis()}
   if(tab==='profile')loadProfile();
   if(tab==='admin'){applyPartnerAdminChrome();loadAdmDash();}
@@ -3843,6 +3853,21 @@ function _svcListPrice(s){
   }
   return {amount:Math.round(unit*1000),label:aco?'크레딧/1K':'/ 1,000개'};
 }
+function _svcListPriceHtml(s){
+  var p=_svcListPrice(s);
+  var html='<div class="gt" style="font-size:14px;font-weight:800;white-space:nowrap">'+gfDetail(p.amount)+'</div>'
+    +'<div style="font-size:10px;color:var(--tl)">'+p.label+'</div>';
+  if(isIgnitrisExactPay() && !(Number(s.min)===1 && Number(s.max)===1)){
+    var per=svcPayPer1K(s);
+    var minQ=Math.max(1, parseInt(s.min,10)||1);
+    html+='<div style="font-size:10px;color:var(--tm);margin-top:5px;line-height:1.5;white-space:nowrap">'
+      +'1개 '+gfDetail(per/1000)+'<br>'
+      +'100개 '+gf(orderPayKrw(s,100))+'<br>'
+      +'최소 '+minQ.toLocaleString()+'개 '+gf(orderPayKrw(s,minQ))
+      +'</div>';
+  }
+  return html;
+}
 function renderSvcList(){
   var q=(ge('svcSearch')&&ge('svcSearch').value||'').toLowerCase();
   var svcs=SVCS.filter(function(s){
@@ -3859,20 +3884,19 @@ function renderSvcList(){
       +'<div class="spi" style="background:'+PLC[s.pl]+'">'+PLI[s.pl]+'</div>'
       +'<div style="flex:1;min-width:0">'
       +'<div style="font-size:14px;font-weight:700;color:var(--tx);margin-bottom:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+s.name+'</div>'
-      +'<div style="font-size:12px;color:var(--tm);line-height:1.6;font-weight:300;white-space:pre-line;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden;margin-bottom:5px">'+s.description+'</div>'
+      +'<div style="font-size:12px;color:var(--tm);line-height:1.6;font-weight:300;white-space:pre-line;display:-webkit-box;-webkit-line-clamp:'+(isIgnitrisExactPay()?10:4)+';-webkit-box-orient:vertical;overflow:hidden;margin-bottom:5px">'+escHtml(s.description)+'</div>'
       +'<div style="font-size:11px;color:var(--tl)">최소 '+(s.min||0).toLocaleString()+' ~ 최대 '+(s.max||0).toLocaleString()+'개</div>'
       +'</div>'
       +'<div style="flex-shrink:0;text-align:right;padding-left:10px">'
-      +'<div class="gt" style="font-size:14px;font-weight:800;white-space:nowrap">'+gf(_svcListPrice(s).amount)+'</div>'
-      +'<div style="font-size:10px;color:var(--tl)">'+_svcListPrice(s).label+'</div>'
+      +_svcListPriceHtml(s)
       +'</div></div>';
   }).join('');
 }
 function selSvc(id){
   SEL=null;for(var i=0;i<SVCS.length;i++){if(SVCS[i].id===id){SEL=SVCS[i];break}}
   if(!SEL)return;
-  ge('selName').innerHTML='<strong style="font-size:14px">'+PLI[SEL.pl]+' '+SEL.name+'</strong>'
-    +'<div style="font-size:12px;color:var(--tm);font-weight:300;margin-top:5px;line-height:1.65;white-space:pre-line">'+SEL.description+'</div>';
+  ge('selName').innerHTML='<strong style="font-size:14px">'+PLI[SEL.pl]+' '+escHtml(SEL.name)+'</strong>'
+    +'<div style="font-size:12px;color:var(--tm);font-weight:300;margin-top:5px;line-height:1.65;white-space:pre-line;max-height:220px;overflow:auto">'+escHtml(SEL.description)+'</div>';
   ge('qHint').textContent='최소 '+(SEL.min||0).toLocaleString()+' / 최대 '+(SEL.max||0).toLocaleString()+'개';
   ge('linkHint').textContent=HINTS[SEL.pl]||'서비스 대상 URL';
   var gb=ge('orderGuideBox'),g=ORDERGUIDE[SEL.pl];
@@ -3888,11 +3912,60 @@ function selSvc(id){
   }
   ge('o수량').min=SEL.min||1;
   calcPrice();renderSvcList();
+  pinOrderPanel();
   var ofc=document.querySelector('.ofc');
   if(ofc){
     if(window.innerWidth<900) ofc.scrollIntoView({behavior:'smooth',block:'start'});
     else ofc.scrollIntoView({behavior:'smooth',block:'nearest'});
   }
+}
+function pinOrderPanel(){
+  var tab=document.getElementById('tab-order');
+  var ofc=document.querySelector('#tab-order .ofc');
+  var ol=document.querySelector('#tab-order .ol');
+  if(!ofc||!ol)return;
+  var spacer=ol.querySelector('.ofc-pin-spacer');
+  function clearPin(){
+    ofc.style.position='';
+    ofc.style.top='';
+    ofc.style.left='';
+    ofc.style.right='';
+    ofc.style.width='';
+    ofc.style.zIndex='';
+    if(spacer) spacer.style.display='none';
+  }
+  if(window.innerWidth<900 || !tab || !tab.classList.contains('on')){
+    clearPin();
+    return;
+  }
+  var rect=ol.getBoundingClientRect();
+  var top=76;
+  if(!(rect.top<top && rect.bottom>top+120)){
+    clearPin();
+    return;
+  }
+  if(!spacer){
+    spacer=document.createElement('div');
+    spacer.className='ofc-pin-spacer';
+    ol.appendChild(spacer);
+  }
+  var pinned=ofc.style.position==='fixed';
+  var w=pinned?(parseFloat(ofc.style.width)||ofc.offsetWidth||300):ofc.offsetWidth;
+  var left=pinned?(parseFloat(ofc.style.left)||0):ofc.getBoundingClientRect().left;
+  spacer.style.display='block';
+  spacer.style.width=w+'px';
+  spacer.style.height=Math.max(ofc.offsetHeight, 120)+'px';
+  ofc.style.position='fixed';
+  ofc.style.top=top+'px';
+  ofc.style.left=left+'px';
+  ofc.style.right='auto';
+  ofc.style.width=w+'px';
+  ofc.style.zIndex='30';
+}
+if(!window._pinOrderPanelBound){
+  window._pinOrderPanelBound=true;
+  window.addEventListener('scroll', pinOrderPanel, {passive:true});
+  window.addEventListener('resize', pinOrderPanel);
 }
 function applyOrderEstimateUi(d){
   var warn=ge('oCreditWarn'), btn=ge('orderBtn');
@@ -3921,6 +3994,8 @@ async function refreshOrderEstimate(){
   if(d&&!d.error&&d.requiredKrw!=null&&ge('oTotal')){
     ge('oTotal').textContent=gf(d.requiredKrw);
   }
+  if(d&&d.availableKrw!=null) window._adminCreditKrw=d.availableKrw;
+  renderOrderPriceDetail(parseInt(ge('o수량')&&ge('o수량').value,10)||0, d);
   applyOrderEstimateUi(d);
 }
 function calcPrice(){
@@ -3939,8 +4014,38 @@ function calcPrice(){
     ge('oBal').textContent=gf(CUR.balance||0);
     ge('oTotal').textContent=qty?gf(orderPayKrw(SEL, qty)):'₩0';
   }
+  renderOrderPriceDetail(qty);
   clearTimeout(window._estimateTimer);
   window._estimateTimer=setTimeout(refreshOrderEstimate,220);
+}
+function renderOrderPriceDetail(qty, est){
+  var box=ge('oPriceDetail');
+  if(!box)return;
+  if(!SEL || !isIgnitrisExactPay()){
+    box.style.display='none';
+    box.innerHTML='';
+    return;
+  }
+  var per=svcPayPer1K(SEL);
+  var minQ=Math.max(1, parseInt(SEL.min,10)||1);
+  var maxQ=parseInt(SEL.max,10)||0;
+  var lines=[
+    '1,000개당 '+gfDetail(per),
+    '1개당 '+gfDetail(per/1000),
+    '100개 '+gf(orderPayKrw(SEL,100)),
+    '최소 '+minQ.toLocaleString()+'개 '+gf(orderPayKrw(SEL,minQ))+(maxQ?' · 최대 '+maxQ.toLocaleString()+'개':'')
+  ];
+  if(qty){
+    var pay=est&&est.requiredKrw!=null?est.requiredKrw:orderPayKrw(SEL, qty);
+    lines.push('입력 '+Number(qty).toLocaleString()+'개 → '+gf(pay));
+  }
+  if(est&&est.availableKrw!=null){
+    lines.push((est.adminCreditOnly?'남은 크레딧 ':'내 잔액 ')+gf(est.availableKrw));
+  }else if(window._adminCreditOnly && window._adminCreditKrw!=null){
+    lines.push('남은 크레딧 '+gf(window._adminCreditKrw));
+  }
+  box.style.display='block';
+  box.innerHTML=lines.join('<br>');
 }
 function renderQCards(){
   var el=ge('qCards');if(!el)return;
@@ -3950,8 +4055,8 @@ function renderQCards(){
     return'<div class="card" style="cursor:pointer" onclick="goTab(\'order\');setTimeout(function(){selSvc(\''+s.id+'\')},50)">'
       +'<div style="font-size:22px;margin-bottom:8px">'+PLI[s.pl]+'</div>'
       +'<div style="font-size:13px;font-weight:700;margin-bottom:3px;color:var(--tx)">'+s.name+'</div>'
-      +'<div style="font-size:11px;color:var(--tl);margin-bottom:8px;font-weight:300;white-space:pre-line;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden">'+s.description+'</div>'
-      +'<div class="gt" style="font-size:13px;font-weight:800">'+gf(p.amount)+(p.label.indexOf('크레딧')>=0?'/1K 크레딧':'/1K')+'</div></div>';
+      +'<div style="font-size:11px;color:var(--tl);margin-bottom:8px;font-weight:300;white-space:pre-line;display:-webkit-box;-webkit-line-clamp:6;-webkit-box-orient:vertical;overflow:hidden">'+escHtml(s.description)+'</div>'
+      +'<div class="gt" style="font-size:13px;font-weight:800">'+gfDetail(p.amount)+(p.label.indexOf('크레딧')>=0?'/1K 크레딧':'/1K')+'</div></div>';
   }).join('');
 }
 
