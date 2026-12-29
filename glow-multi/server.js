@@ -6562,10 +6562,9 @@ async function repairFalseZeroRemains(order) {
   if ((order.pl === 'youtube' || /조회수/.test(order.sname || '')) && order.link) {
     current = await fetchYoutubeViewCount(order.link);
   }
-  const looksUndelivered = current != null && start > 0
-    ? current < start + Math.max(50, Math.floor(qty * 0.3))
-    : start <= 0;
-  if (!looksUndelivered) return;
+  const looksDelivered = current != null && start > 0
+    && current >= start + Math.max(50, Math.floor(qty * 0.3));
+  if (looksDelivered) return;
   await query(`UPDATE orders SET remains=$1 WHERE id=$2 AND status='processing'`, [qty, order.id]);
   console.log(`✓ remains 보정: ${order.id} → ${qty}`);
 }
