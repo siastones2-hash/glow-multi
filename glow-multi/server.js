@@ -5461,15 +5461,17 @@ function isJapPackageLike(s) {
 }
 
 function isJapSellableService(s) {
-  const full = `${s?.name || ''} ${s?.category || ''} ${s?.type || ''}`;
+  const name = String(s?.name || '');
+  const full = `${name} ${s?.category || ''} ${s?.type || ''}`;
   const low = full.toLowerCase();
+  const nameLow = name.toLowerCase();
   if (BAD_SERVICE_NAME.test(full)) return false;
   if (/\blq\b|low quality|cheap|bot\b|fake\b|huge drop/.test(low)) return false;
   if (isJapPackageLike(s)) return false;
-  if (/\blive\b|stream views|concurrent/.test(low)) return false;
-  if (/comment likes?/.test(low)) return false;
-  if (/\bcustom\b/.test(low) && /comment/.test(low)) return false;
-  if (isJapOffMarketGeo(full)) return false;
+  if (/\blive\b|stream views|concurrent|poll votes|\bpoll\b/.test(nameLow)) return false;
+  if (/comment likes?/.test(nameLow)) return false;
+  if (/\bcustom\b/.test(nameLow) && /comment/.test(nameLow)) return false;
+  if (isJapOffMarketGeo(name) || isJapOffMarketGeo(full)) return false;
   const rate = parseFloat(s?.rate || 0);
   if (!(rate > 0) || rate > 50) return false;
   return true;
@@ -5544,12 +5546,13 @@ async function importJapServices(opts = {}) {
     const full = `${s.name || ''} ${s.category || ''} ${s.type || ''}`;
     if (!isJapSellableService(s)) continue;
     if (isJapYoutubeViewService(s)) continue;
+    if (japNamePlatform(s) === 'youtube' && /view/i.test(String(s.name || ''))) continue;
     const score = scorePeakerrService(s);
     if (score < 0) continue;
     const pl = japNamePlatform(s);
     if (!SMMKINGS_KR_IMPORT_PLATFORMS.includes(pl)) continue;
     const typeKo = japNameTypeKo(s);
-    if (!SMMKINGS_KR_USEFUL_TYPES.has(typeKo)) continue;
+    if (!typeKo || typeKo === '서비스' || !SMMKINGS_KR_USEFUL_TYPES.has(typeKo)) continue;
     const rate = parseFloat(s.rate || 0);
     if (!(rate > 0) || rate > 50) continue;
     const key = `${pl}:${typeKo}`;
@@ -11703,6 +11706,8 @@ app.post('/api/super/import-jap', requireSuperAdmin, async (req, res) => {
     const capped = await capJapGeneralServices(16);
     const views = await ensureIgnitrisJapYoutubeViews();
     await pruneIgnitrisYoutubeViews().catch(() => null);
+    await hideUnsellableJapListings();
+    await capJapGeneralServices(16);
     await restrictIgnitrisOnlyServices();
     await syncActiveCatalogToPartnerSites();
     const countR = await query(`
