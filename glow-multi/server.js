@@ -5427,14 +5427,87 @@ function formatJapServiceName(s, pl, typeKo) {
   return `${plLabel} ${type} — ${bits.join(' · ')}`.substring(0, 120);
 }
 
+function japNamePlatform(s) {
+  const name = String(s?.name || '').toLowerCase();
+  if (name.includes('youtube')) return 'youtube';
+  if (name.includes('instagram')) return 'instagram';
+  if (name.includes('tiktok')) return 'tiktok';
+  if (name.includes('threads')) return 'threads';
+  if (name.includes('twitter') || name.startsWith('x ') || name.includes(' x ')) return 'twitter';
+  if (name.includes('facebook')) return 'facebook';
+  if (name.includes('telegram')) return 'telegram';
+  return detectPlat(`${s?.name || ''} ${s?.category || ''}`);
+}
+
+function japNameTypeKo(s) {
+  const fromName = detectServiceTypeKo(String(s?.name || ''));
+  if (fromName && fromName !== '서비스') return fromName;
+  return detectServiceTypeKo(`${s?.name || ''} ${s?.category || ''}`);
+}
+
+function isJapOffMarketGeo(full) {
+  const low = String(full || '').toLowerCase();
+  if (/south korea|korea|한국|usa|united states|미국|japan|일본|worldwide|global|🌍/.test(low)) return false;
+  return /turkey|brazil|thailand|egypt|vietnam|arab|india|nft|crypto|pakistan|indonesia|philippines|russia|gulf|uk\b|united kingdom|britain/.test(low);
+}
+
+function isJapPackageLike(s) {
+  const full = `${s?.name || ''} ${s?.category || ''} ${s?.type || ''}`.toLowerCase();
+  const min = parseInt(s?.min, 10) || 0;
+  const max = parseInt(s?.max, 10) || 0;
+  if (/package/.test(full)) return true;
+  if (max > 0 && min === max) return true;
+  return false;
+}
+
+function isJapSellableService(s) {
+  const full = `${s?.name || ''} ${s?.category || ''} ${s?.type || ''}`;
+  const low = full.toLowerCase();
+  if (BAD_SERVICE_NAME.test(full)) return false;
+  if (/\blq\b|low quality|cheap|bot\b|fake\b|huge drop/.test(low)) return false;
+  if (isJapPackageLike(s)) return false;
+  if (/\blive\b|stream views|concurrent/.test(low)) return false;
+  if (/comment likes?/.test(low)) return false;
+  if (/\bcustom\b/.test(low) && /comment/.test(low)) return false;
+  if (isJapOffMarketGeo(full)) return false;
+  const rate = parseFloat(s?.rate || 0);
+  if (!(rate > 0) || rate > 50) return false;
+  return true;
+}
+
 function isJapYoutubeViewService(s) {
   const full = `${s?.name || ''} ${s?.category || ''} ${s?.type || ''}`;
   const low = full.toLowerCase();
   if (!/youtube/.test(low)) return false;
   if (!/\bviews?\b|조회/.test(low)) return false;
   if (/\b(subscribers?|likes?|comments?|shares?)\b/.test(low) && !/\bviews?\b/.test(low)) return false;
-  if (BAD_SERVICE_NAME.test(full)) return false;
+  if (/\blive\b|stream|concurrent|premiere|adword/.test(low)) return false;
+  if (!isJapSellableService(s)) return false;
   return true;
+}
+
+async function hideUnsellableJapListings() {
+  await ensureJapCatalogLoaded().catch(() => null);
+  const rows = (await query(`
+    SELECT id, api_id, min, max, rate, name FROM services
+    WHERE id ~ '^(jap|jyv)[0-9]'
+  `)).rows;
+  const hide = [];
+  for (const row of rows) {
+    const remote = japCatalogCache.get(String(row.api_id || ''));
+    const probe = remote || row;
+    const badGeneral = String(row.id).startsWith('jap') && !isJapSellableService(probe);
+    const badView = String(row.id).startsWith('jyv') && !isJapYoutubeViewService(probe);
+    if (badGeneral || badView) hide.push(row.id);
+  }
+  if (!hide.length) return 0;
+  await query(`
+    UPDATE services SET active=0,
+      inactive_note='판매에 맞지 않는 묶음·지역·라이브 상품이라 숨겼습니다.'
+    WHERE id = ANY($1)
+  `, [hide]);
+  await query(`UPDATE site_services SET active=0 WHERE service_id = ANY($1)`, [hide]);
+  return hide.length;
 }
 
 /** JAP 중요 상품 — 전 사이트 판매. 유튜브 조회수는 이그니트리스 전용으로 따로 넣는다. */
@@ -5445,6 +5518,7 @@ async function importJapServices(opts = {}) {
   if (!apiKey) return { error: 'JAP 키가 없습니다', added: [], count: 0 };
   await ensureJapCatalogLoaded();
   if (japCatalogCache.size === 0) return { error: 'JAP 목록을 불러오지 못했습니다', added: [], count: 0 };
+  await hideUnsellableJapListings();
 
   const existingR = await query(`
     SELECT id, name, pl, api_id, active FROM services
@@ -5462,18 +5536,16 @@ async function importJapServices(opts = {}) {
     const apiId = String(s.service);
     if (existing.has(apiId)) continue;
     const full = `${s.name || ''} ${s.category || ''} ${s.type || ''}`;
-    if (BAD_SERVICE_NAME.test(full)) continue;
-    if (/\blq\b|low quality|cheap|bot\b|fake\b/i.test(full)) continue;
+    if (!isJapSellableService(s)) continue;
     if (isJapYoutubeViewService(s)) continue;
     const score = scorePeakerrService(s);
-    if (score < 140) continue;
-    if (!hasImportQualitySignal(full, score)) continue;
-    const pl = detectPlat(full);
+    if (score < 0) continue;
+    const pl = japNamePlatform(s);
     if (!SMMKINGS_KR_IMPORT_PLATFORMS.includes(pl)) continue;
-    const typeKo = detectServiceTypeKo(full);
+    const typeKo = japNameTypeKo(s);
     if (!SMMKINGS_KR_USEFUL_TYPES.has(typeKo)) continue;
     const rate = parseFloat(s.rate || 0);
-    if (!(rate > 0)) continue;
+    if (!(rate > 0) || rate > 50) continue;
     const key = `${pl}:${typeKo}`;
     if (filledBuckets.has(key)) continue;
     if (!byBucket.has(key)) byBucket.set(key, []);
@@ -5527,11 +5599,14 @@ const JAP_KEEP_ORDER = [
 
 async function capJapGeneralServices(maxTotal = 16) {
   const rows = (await query(`
-    SELECT id, name, pl, rate, description, active FROM services
+    SELECT id, name, pl, rate, description, active, api_id, min, max FROM services
     WHERE id ~ '^jap[0-9]'
   `)).rows;
+  await ensureJapCatalogLoaded().catch(() => null);
   const byBucket = new Map();
   for (const row of rows) {
+    const remote = japCatalogCache.get(String(row.api_id || ''));
+    if (!isJapSellableService(remote || row)) continue;
     const key = `${row.pl}:${serviceOrderBucket(row)}`;
     if (!byBucket.has(key)) byBucket.set(key, []);
     byBucket.get(key).push(row);
@@ -5590,7 +5665,7 @@ async function ensureIgnitrisJapYoutubeViews() {
     const min = Math.max(1, parseInt(s.min, 10) || 10);
     if (min >= 20000) continue;
     const score = scorePeakerrService(s);
-    if (score < 80) continue;
+    if (score < 40) continue;
     candidates.push({ s, rate, score });
   }
   candidates.sort((a, b) => b.score - a.score || a.rate - b.rate);
@@ -5619,6 +5694,7 @@ async function ensureIgnitrisJapYoutubeViews() {
     if (already) updated++;
     else added++;
   }
+  await hideUnsellableJapListings();
   if (added || updated) console.log(`▶ 이그니트리스 JAP 유튜브 조회수: 추가 ${added} · 갱신 ${updated} · 후보 ${matched}`);
   return { added, updated, matched };
 }
@@ -11608,6 +11684,7 @@ app.post('/api/super/daily-catalog-update', requireSuperAdmin, async (req, res) 
 
 app.post('/api/super/import-jap', requireSuperAdmin, async (req, res) => {
   try {
+    await hideUnsellableJapListings();
     const general = await importJapServices({
       maxTotal: Math.min(16, parseInt(req.body?.maxTotal, 10) || 16),
       maxPerBucket: 1
