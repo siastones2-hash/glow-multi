@@ -5440,9 +5440,7 @@ function japNamePlatform(s) {
 }
 
 function japNameTypeKo(s) {
-  const fromName = detectServiceTypeKo(String(s?.name || ''));
-  if (fromName && fromName !== '서비스') return fromName;
-  return detectServiceTypeKo(`${s?.name || ''} ${s?.category || ''}`);
+  return detectServiceTypeKo(String(s?.name || ''));
 }
 
 function isJapOffMarketGeo(full) {
