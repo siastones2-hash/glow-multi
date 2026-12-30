@@ -12940,6 +12940,46 @@ app.get('/api/super/orders', requireSuperAdmin, async (req, res) => {
   } catch(e) { res.status(500).json({ error: e.message }); }
 });
 
+app.get('/api/super/orders/supplier-status', requireSuperAdmin, async (req, res) => {
+  try {
+    const r = await query(`
+      SELECT id, site_id, sid, status, qty, remains, starts_count, api_order_id, api_provider, api_cost, paid, created
+      FROM orders
+      WHERE status IN ('processing','pending','failed','partial')
+         OR (status='failed' AND created > NOW() - INTERVAL '14 days')
+      ORDER BY created DESC
+      LIMIT 40
+    `);
+    const out = [];
+    for (const o of r.rows) {
+      const prov = orderProvider(o);
+      const apiKey = await getPanelApiKey(prov);
+      let supplier = null;
+      if (o.api_order_id && apiKey) {
+        supplier = await fetchPanelOrderStatus(prov, apiKey, o.api_order_id);
+      }
+      out.push({
+        id: o.id,
+        site_id: o.site_id,
+        sid: o.sid,
+        status: o.status,
+        qty: o.qty,
+        remains: o.remains,
+        api_order_id: o.api_order_id,
+        api_provider: prov,
+        api_cost: o.api_cost,
+        paid: o.paid,
+        supplier_status: supplier?.status || null,
+        supplier_remains: supplier?.remains ?? null,
+        supplier_start: supplier?.start_count ?? null,
+        supplier_charge: supplier?.charge ?? null,
+        supplier_error: supplier?.error || (!o.api_order_id ? '작업번호 없음' : (!apiKey ? '키 없음' : null))
+      });
+    }
+    res.json({ ok: true, orders: out });
+  } catch(e) { res.status(500).json({ error: e.message }); }
+});
+
 app.get('/api/super/charges', requireSuperAdmin, async (req, res) => {
   try {
     const r = await query(`SELECT c.*, COALESCE(s.name, c.site_id) AS site_name
