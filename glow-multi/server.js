@@ -5440,10 +5440,15 @@ async function importJapServices(opts = {}) {
   if (japCatalogCache.size === 0) return { error: 'JAP 목록을 불러오지 못했습니다', added: [], count: 0 };
 
   const existingR = await query(`
-    SELECT api_id FROM services
-    WHERE api_id IS NOT NULL AND api_id != '' AND COALESCE(provider,'peakerr')='jap'
+    SELECT id, name, pl, api_id, active FROM services
+    WHERE COALESCE(provider,'peakerr')='jap' AND id ~ '^jap[0-9]'
   `);
   const existing = new Set(existingR.rows.map(r => String(r.api_id)));
+  const filledBuckets = new Set(
+    existingR.rows
+      .filter(r => Number(r.active) === 1)
+      .map(r => `${r.pl}:${serviceOrderBucket(r)}`)
+  );
   const byBucket = new Map();
 
   for (const s of japCatalogCache.values()) {
@@ -5463,6 +5468,7 @@ async function importJapServices(opts = {}) {
     const rate = parseFloat(s.rate || 0);
     if (!(rate > 0)) continue;
     const key = `${pl}:${typeKo}`;
+    if (filledBuckets.has(key)) continue;
     if (!byBucket.has(key)) byBucket.set(key, []);
     byBucket.get(key).push({ s, pl, typeKo, score, rate });
   }
@@ -5499,7 +5505,38 @@ async function importJapServices(opts = {}) {
     added.push({ id, name, pl: c.pl, apiId: String(s.service) });
   }
   if (added.length) console.log(`⭐ JAP 중요 상품 ${added.length}개 추가`);
-  return { ok: true, added, count: added.length, catalog: japCatalogCache.size };
+  const capped = await capJapGeneralServices(maxTotal);
+  return { ok: true, added, count: added.length, catalog: japCatalogCache.size, capped };
+}
+
+async function capJapGeneralServices(maxTotal = 16) {
+  const rows = (await query(`
+    SELECT id, name, pl, rate, description FROM services
+    WHERE active=1 AND id ~ '^jap[0-9]'
+  `)).rows;
+  const byBucket = new Map();
+  for (const row of rows) {
+    const key = `${row.pl}:${serviceOrderBucket(row)}`;
+    if (!byBucket.has(key)) byBucket.set(key, []);
+    byBucket.get(key).push(row);
+  }
+  const winners = [];
+  for (const list of byBucket.values()) {
+    list.sort((a, b) => (parseFloat(a.rate) || 0) - (parseFloat(b.rate) || 0));
+    winners.push(list[0]);
+  }
+  winners.sort((a, b) => String(a.id).localeCompare(String(b.id)));
+  const keep = new Set(winners.slice(0, maxTotal).map(r => r.id));
+  const hide = rows.filter(r => !keep.has(r.id)).map(r => r.id);
+  if (hide.length) {
+    await query(`
+      UPDATE services SET active=0,
+        inactive_note='같은 종류의 JAP 상품이 이미 있어 판매를 중단했습니다.'
+      WHERE id = ANY($1)
+    `, [hide]);
+    await query(`UPDATE site_services SET active=0 WHERE service_id = ANY($1)`, [hide]);
+  }
+  return { kept: keep.size, hidden: hide.length };
 }
 
 /** JAP 유튜브 조회수 — 이그니트리스에만 판매 */
@@ -11540,9 +11577,10 @@ app.post('/api/super/daily-catalog-update', requireSuperAdmin, async (req, res) 
 app.post('/api/super/import-jap', requireSuperAdmin, async (req, res) => {
   try {
     const general = await importJapServices({
-      maxTotal: Math.min(24, parseInt(req.body?.maxTotal, 10) || 16),
+      maxTotal: Math.min(16, parseInt(req.body?.maxTotal, 10) || 16),
       maxPerBucket: 1
     });
+    const capped = await capJapGeneralServices(16);
     const views = await ensureIgnitrisJapYoutubeViews();
     await pruneIgnitrisYoutubeViews().catch(() => null);
     await restrictIgnitrisOnlyServices();
@@ -11556,6 +11594,7 @@ app.post('/api/super/import-jap', requireSuperAdmin, async (req, res) => {
     res.json({
       ok: true,
       general,
+      capped,
       views,
       activeJap: countR.rows[0]?.general || 0,
       activeJapViews: countR.rows[0]?.views || 0
