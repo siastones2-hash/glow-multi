@@ -5448,7 +5448,7 @@ function japNameTypeKo(s) {
 function isJapOffMarketGeo(full) {
   const low = String(full || '').toLowerCase();
   if (/south korea|korea|한국|usa|united states|미국|japan|일본|worldwide|global|🌍/.test(low)) return false;
-  return /turkey|brazil|thailand|egypt|vietnam|arab|india|nft|crypto|pakistan|indonesia|philippines|russia|gulf|uk\b|united kingdom|britain/.test(low);
+  return /turkey|brazil|thailand|egypt|vietnam|arab|india|nft|crypto|pakistan|indonesia|philippines|russia|gulf|uk\b|united kingdom|britain|ukraine|belarus|🇺🇦|🇧🇾/.test(low);
 }
 
 function isJapPackageLike(s) {
@@ -5489,14 +5489,20 @@ function isJapYoutubeViewService(s) {
 async function hideUnsellableJapListings() {
   await ensureJapCatalogLoaded().catch(() => null);
   const rows = (await query(`
-    SELECT id, api_id, min, max, rate, name FROM services
+    SELECT id, api_id, min, max, rate, name, pl FROM services
     WHERE id ~ '^(jap|jyv)[0-9]'
   `)).rows;
   const hide = [];
   for (const row of rows) {
     const remote = japCatalogCache.get(String(row.api_id || ''));
     const probe = remote || row;
-    const badGeneral = String(row.id).startsWith('jap') && !isJapSellableService(probe);
+    const badGeneral = String(row.id).startsWith('jap') && (
+      !isJapSellableService(probe)
+      || (remote && (
+        japNamePlatform(remote) !== String(row.pl || '')
+        || japNameTypeKo(remote) !== serviceOrderBucket(row)
+      ))
+    );
     const badView = String(row.id).startsWith('jyv') && !isJapYoutubeViewService(probe);
     if (badGeneral || badView) hide.push(row.id);
   }
@@ -5557,7 +5563,11 @@ async function importJapServices(opts = {}) {
     list.sort((a, b) => b.score - a.score || a.rate - b.rate);
     picked.push(...list.slice(0, maxPerBucket));
   }
-  picked.sort((a, b) => b.score - a.score || a.rate - b.rate);
+  const keepRank = (item) => {
+    const i = JAP_KEEP_ORDER.indexOf(`${item.pl}:${item.typeKo}`);
+    return i < 0 ? 1000 : i;
+  };
+  picked.sort((a, b) => keepRank(a) - keepRank(b) || b.score - a.score || a.rate - b.rate);
   const chosen = picked.slice(0, maxTotal);
   const added = [];
   for (const c of chosen) {
@@ -5607,15 +5617,16 @@ async function capJapGeneralServices(maxTotal = 16) {
   for (const row of rows) {
     const remote = japCatalogCache.get(String(row.api_id || ''));
     if (!isJapSellableService(remote || row)) continue;
+    if (remote && (japNamePlatform(remote) !== String(row.pl || '') || japNameTypeKo(remote) !== serviceOrderBucket(row))) continue;
     const key = `${row.pl}:${serviceOrderBucket(row)}`;
     if (!byBucket.has(key)) byBucket.set(key, []);
-    byBucket.get(key).push(row);
+    byBucket.get(key).push({ ...row, remote });
   }
   const winners = [];
   for (const [key, list] of byBucket.entries()) {
     list.sort((a, b) => {
-      const activeDiff = Number(b.active) - Number(a.active);
-      if (activeDiff) return activeDiff;
+      const scoreDiff = scorePeakerrService(b.remote || b) - scorePeakerrService(a.remote || a);
+      if (scoreDiff) return scoreDiff;
       return (parseFloat(a.rate) || 0) - (parseFloat(b.rate) || 0);
     });
     winners.push({ ...list[0], bucketKey: key });
