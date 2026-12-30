@@ -4981,6 +4981,9 @@ function ignitrisYtViewKeepScore(row) {
   if (!core) return -1;
   const nonDrop = /평생|논드롭|non[- ]?drop|lifetime|90 days refill|리필\/보장:\s*(평생|있음)/.test(low);
   const retention = /유지\s*(3|5|7|10|15)|retention\s*:\s*(3|5|7|10|15)/.test(low);
+  if (String(row?.id || '').startsWith('jyv') && core && rate <= 15) {
+    return 32 + (nonDrop ? 20 : 0) + (shorts ? 8 : 0);
+  }
   if (geo === '한국') {
     if (nonDrop) return 80 + (shorts ? 10 : 0);
     return -1;
