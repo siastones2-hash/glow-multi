@@ -4952,6 +4952,10 @@ function ignitrisYtViewGeo(row) {
   if (raw === '한국' || /korea/.test(low)) return '한국';
   if (raw === '미국' || /usa|united states/.test(low)) return '미국';
   if (raw === '일본' || /japan/.test(low)) return '일본';
+  if (/한국/.test(name) || /지역:\s*한국/.test(desc)) return '한국';
+  if (/미국/.test(name) || /지역:\s*미국/.test(desc)) return '미국';
+  if (/일본/.test(name) || /지역:\s*일본/.test(desc)) return '일본';
+  if (/글로벌/.test(name) || /지역:\s*글로벌/.test(desc)) return '글로벌';
   if (!raw || raw === '글로벌' || /views|guaranteed|real active|no drop|shorts|worldwide|global/.test(low)) {
     const dm = desc.match(/지역:\s*(\S+)/);
     if (dm && ['한국', '미국', '일본', '글로벌'].includes(dm[1])) return dm[1];
@@ -4974,7 +4978,7 @@ function ignitrisYtViewKeepScore(row) {
   if (/\blikes\b/.test(name.toLowerCase()) && !shorts) return -1;
   if (!(rate > 0) || rate > 15) return -1;
   if (min >= 20000) return -1;
-  if (min <= 1 && rate > 2) return -1;
+  if (!String(row?.id || '').startsWith('jyv') && min <= 1 && rate > 2) return -1;
   if (/유지\s*1\s*[-~]\s*2|retention\s*:\s*1-2/.test(low)) return -1;
   if (/drop rate\s*:\s*(10-100|[5-9]\d\s*[-~]\s*100|[7-9]\d\s*%|100\s*%)/.test(low)) return -1;
   const core = geo === '한국' || geo === '글로벌' || geo === '미국' || geo === '일본';
@@ -5512,10 +5516,19 @@ async function importJapServices(opts = {}) {
   return { ok: true, added, count: added.length, catalog: japCatalogCache.size, capped };
 }
 
+const JAP_KEEP_ORDER = [
+  'instagram:팔로워', 'instagram:좋아요', 'instagram:댓글', 'instagram:조회수',
+  'instagram:스토리 조회수', 'instagram:공유', 'instagram:노출',
+  'tiktok:팔로워', 'tiktok:좋아요', 'tiktok:조회수', 'tiktok:댓글', 'tiktok:스토리 조회수',
+  'twitter:팔로워', 'twitter:좋아요', 'twitter:댓글',
+  'facebook:댓글',
+  'youtube:공유', 'youtube:댓글', 'youtube:좋아요', 'youtube:팔로워'
+];
+
 async function capJapGeneralServices(maxTotal = 16) {
   const rows = (await query(`
-    SELECT id, name, pl, rate, description FROM services
-    WHERE active=1 AND id ~ '^jap[0-9]'
+    SELECT id, name, pl, rate, description, active FROM services
+    WHERE id ~ '^jap[0-9]'
   `)).rows;
   const byBucket = new Map();
   for (const row of rows) {
@@ -5524,12 +5537,28 @@ async function capJapGeneralServices(maxTotal = 16) {
     byBucket.get(key).push(row);
   }
   const winners = [];
-  for (const list of byBucket.values()) {
-    list.sort((a, b) => (parseFloat(a.rate) || 0) - (parseFloat(b.rate) || 0));
-    winners.push(list[0]);
+  for (const [key, list] of byBucket.entries()) {
+    list.sort((a, b) => {
+      const activeDiff = Number(b.active) - Number(a.active);
+      if (activeDiff) return activeDiff;
+      return (parseFloat(a.rate) || 0) - (parseFloat(b.rate) || 0);
+    });
+    winners.push({ ...list[0], bucketKey: key });
   }
-  winners.sort((a, b) => String(a.id).localeCompare(String(b.id)));
-  const keep = new Set(winners.slice(0, maxTotal).map(r => r.id));
+  const rank = (key) => {
+    const i = JAP_KEEP_ORDER.indexOf(key);
+    return i < 0 ? 1000 : i;
+  };
+  winners.sort((a, b) => rank(a.bucketKey) - rank(b.bucketKey) || String(a.id).localeCompare(String(b.id)));
+  const keepRows = winners.slice(0, maxTotal);
+  const keep = new Set(keepRows.map(r => r.id));
+  for (const row of keepRows) {
+    await query(`
+      UPDATE services SET active=1, inactive_note='', replace_service_id=NULL
+      WHERE id=$1
+    `, [row.id]);
+    await linkServiceToAllSites(row.id);
+  }
   const hide = rows.filter(r => !keep.has(r.id)).map(r => r.id);
   if (hide.length) {
     await query(`
