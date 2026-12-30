@@ -823,7 +823,7 @@ async function repairSiteServices(siteId, force = false, opts = {}) {
     `, [siteId, s.id]);
   }
   if (siteId !== IGNITRIS_SITE_ID) {
-    await query(`UPDATE site_services SET active=0 WHERE site_id=$1 AND service_id ~ '^(iyv|ipv)[0-9]'`, [siteId]);
+    await query(`UPDATE site_services SET active=0 WHERE site_id=$1 AND service_id ~ '^(iyv|ipv|jyv)[0-9]'`, [siteId]);
   }
   if (curatedOnly) {
     await query(`DELETE FROM site_services WHERE site_id=$1 AND service_id ~ '^(pk_|api_|svc_)'`, [siteId]);
@@ -2694,7 +2694,8 @@ async function ensureIgnitrisCostCatalogs(site) {
   if (!isIgnitrisSite(site)) return;
   await Promise.all([
     ensureSmmkingsCatalogLoaded().catch(() => null),
-    ensurePeakerrCatalogLoaded().catch(() => null)
+    ensurePeakerrCatalogLoaded().catch(() => null),
+    ensureJapCatalogLoaded().catch(() => null)
   ]);
 }
 
@@ -3067,7 +3068,7 @@ function isCuratedServiceId(id) {
 /** 이그니트리스 전용 유튜브 조회수 확장 상품 */
 const IGNITRIS_SITE_ID = 'ignitris';
 function isIgnitrisOnlyServiceId(id) {
-  return /^(iyv|ipv)\d/i.test(String(id || ''));
+  return /^(iyv|ipv|jyv)\d/i.test(String(id || ''));
 }
 function siteMaySellService(siteId, serviceId) {
   if (!isIgnitrisOnlyServiceId(serviceId)) return true;
@@ -4774,10 +4775,10 @@ async function linkIgnitrisOnlyService(serviceId) {
 }
 
 async function restrictIgnitrisOnlyServices() {
-  await query(`UPDATE site_services SET active=0 WHERE service_id ~ '^(iyv|ipv)[0-9]' AND site_id <> $1`, [IGNITRIS_SITE_ID]);
+  await query(`UPDATE site_services SET active=0 WHERE service_id ~ '^(iyv|ipv|jyv)[0-9]' AND site_id <> $1`, [IGNITRIS_SITE_ID]);
   await query(`
     INSERT INTO site_services(site_id, service_id, active)
-    SELECT $1, id, 1 FROM services WHERE active=1 AND id ~ '^(iyv|ipv)[0-9]'
+    SELECT $1, id, 1 FROM services WHERE active=1 AND id ~ '^(iyv|ipv|jyv)[0-9]'
     ON CONFLICT(site_id, service_id) DO UPDATE SET active=1
   `, [IGNITRIS_SITE_ID]);
 }
@@ -4855,7 +4856,7 @@ async function ensureIgnitrisPeakerrYoutubeViews() {
   `);
   const existingPeakerr = new Set(
     existingR.rows
-      .filter(r => normalizeProvider(r.provider) !== 'smmkings' && Number(r.active) === 1 && !isIgnitrisOnlyServiceId(r.id))
+      .filter(r => normalizeProvider(r.provider) === 'peakerr' && Number(r.active) === 1 && !isIgnitrisOnlyServiceId(r.id))
       .map(r => String(r.api_id))
   );
   const usedNames = new Set(
@@ -4914,7 +4915,7 @@ async function enrichIgnitrisYoutubeViewDescriptions() {
   ]);
   const rows = (await query(`
     SELECT id, name, description, api_id, provider, min, max, refill_guaranteed
-    FROM services WHERE active=1 AND id ~ '^(iyv|ipv)[0-9]'
+    FROM services WHERE active=1 AND id ~ '^(iyv|ipv|jyv)[0-9]'
   `)).rows;
   let n = 0;
   const pending = rows.filter(row => !String(row.description || '').includes('【상세 설명】'));
@@ -4922,7 +4923,7 @@ async function enrichIgnitrisYoutubeViewDescriptions() {
   async function worker() {
     while (cursor < pending.length) {
       const row = pending[cursor++];
-      const provider = String(row.id).startsWith('iyv') ? 'smmkings' : 'peakerr';
+      const provider = String(row.id).startsWith('iyv') ? 'smmkings' : (String(row.id).startsWith('jyv') ? 'jap' : 'peakerr');
       const remoteSvc = catalogCacheFor(provider).get(String(row.api_id || '')) || {
         name: row.name, min: row.min, max: row.max, refill: Number(row.refill_guaranteed) === 1
       };
@@ -5005,7 +5006,7 @@ function ignitrisYtViewClusterKey(row) {
 async function pruneIgnitrisYoutubeViews() {
   const rows = (await query(`
     SELECT id, name, description, min, max, rate, active
-    FROM services WHERE id ~ '^(iyv|ipv)[0-9]'
+    FROM services WHERE id ~ '^(iyv|ipv|jyv)[0-9]'
   `)).rows;
   const ranked = rows
     .map(row => ({ row, score: ignitrisYtViewKeepScore(row) }))
@@ -5029,6 +5030,15 @@ async function pruneIgnitrisYoutubeViews() {
       kept.add(item.row.id);
     }
   }
+  // JAP 조회수는 기존 묶음과 겹쳐도 이그니트리스에 몇 개는 남긴다
+  let japKept = 0;
+  for (const item of ranked) {
+    if (!String(item.row.id || '').startsWith('jyv')) continue;
+    if (kept.has(item.row.id)) { japKept++; continue; }
+    if (japKept >= 8) break;
+    kept.add(item.row.id);
+    japKept++;
+  }
   const keepIds = [...kept];
   const hideIds = rows.filter(row => !kept.has(row.id)).map(row => row.id);
   if (keepIds.length) {
@@ -5051,13 +5061,13 @@ async function pruneIgnitrisYoutubeViews() {
   }
   await query(`
     INSERT INTO site_services(site_id, service_id, active)
-    SELECT $1, id, 1 FROM services WHERE active=1 AND id ~ '^(iyv|ipv)[0-9]'
+    SELECT $1, id, 1 FROM services WHERE active=1 AND id ~ '^(iyv|ipv|jyv)[0-9]'
     ON CONFLICT(site_id, service_id) DO UPDATE SET active=1
   `, [IGNITRIS_SITE_ID]);
   await query(`
     UPDATE site_services SET active=0
-    WHERE service_id ~ '^(iyv|ipv)[0-9]'
-      AND (site_id <> $1 OR service_id NOT IN (SELECT id FROM services WHERE active=1 AND id ~ '^(iyv|ipv)[0-9]'))
+    WHERE service_id ~ '^(iyv|ipv|jyv)[0-9]'
+      AND (site_id <> $1 OR service_id NOT IN (SELECT id FROM services WHERE active=1 AND id ~ '^(iyv|ipv|jyv)[0-9]'))
   `, [IGNITRIS_SITE_ID]);
   console.log(`▶ 이그니트리스 유튜브 조회수 정리: 유지 ${kept.size} · 숨김 ${hidden}`);
   return { kept: kept.size, hidden };
@@ -5067,13 +5077,14 @@ async function ensureIgnitrisYoutubeViews() {
   const prunedFirst = await pruneIgnitrisYoutubeViews().catch(e => ({ error: e.message, kept: 0, hidden: 0 }));
   const kings = await ensureIgnitrisKingsYoutubeViews().catch(e => ({ error: e.message, added: 0, updated: 0 }));
   const peakerr = await ensureIgnitrisPeakerrYoutubeViews().catch(e => ({ error: e.message, added: 0, updated: 0 }));
+  const jap = await ensureIgnitrisJapYoutubeViews().catch(e => ({ error: e.message, added: 0, updated: 0 }));
   await restrictIgnitrisOnlyServices();
   const pruned = await pruneIgnitrisYoutubeViews().catch(e => ({ error: e.message, kept: 0, hidden: 0 }));
   await syncServiceDescriptionFooters().catch(() => null);
   enrichIgnitrisYoutubeViewDescriptions()
     .then(() => pruneIgnitrisYoutubeViews())
     .catch(e => console.log('이그니트리스 상세설명:', e.message));
-  return { kings, peakerr, prunedFirst, pruned };
+  return { kings, peakerr, jap, prunedFirst, pruned };
 }
 
 const SMMKINGS_KR_IMPORT_PLATFORMS = ['instagram', 'youtube', 'tiktok', 'threads', 'twitter', 'facebook', 'telegram'];
@@ -5389,6 +5400,158 @@ async function importSmmkingsImportantServices(opts = {}) {
   }
   if (added.length) console.log(`⭐ 연동 B 중요 상품 ${added.length}개 추가`);
   return { ok: true, added, count: added.length };
+}
+
+function formatJapServiceName(s, pl, typeKo) {
+  const raw = String(s.name || '').trim();
+  const plLabel = PL_DISPLAY_KO[pl] || pl;
+  const type = typeKo && typeKo !== '서비스' ? typeKo : '서비스';
+  const bits = [];
+  const low = raw.toLowerCase();
+  if (/\buhq\b/.test(low)) bits.push('UHQ');
+  else if (/\bhq\b|high quality/.test(low)) bits.push('HQ');
+  if (/\breal\b/.test(low)) bits.push('리얼');
+  if (/non[- ]?drop|no drop/.test(low)) bits.push('논드롭');
+  if (s.refill || /refill|guarantee|lifetime|평생/.test(low)) bits.push('보장');
+  if (/usa|united states|미국/.test(low)) bits.push('미국');
+  else if (/korea|한국/.test(low)) bits.push('한국');
+  else if (/japan|일본/.test(low)) bits.push('일본');
+  else bits.push('글로벌');
+  return `${plLabel} ${type} — ${bits.join(' · ')}`.substring(0, 120);
+}
+
+function isJapYoutubeViewService(s) {
+  const full = `${s?.name || ''} ${s?.category || ''} ${s?.type || ''}`;
+  const low = full.toLowerCase();
+  if (!/youtube/.test(low)) return false;
+  if (!/\bviews?\b|조회/.test(low)) return false;
+  if (/\b(subscribers?|likes?|comments?|shares?)\b/.test(low) && !/\bviews?\b/.test(low)) return false;
+  if (BAD_SERVICE_NAME.test(full)) return false;
+  return true;
+}
+
+/** JAP 중요 상품 — 전 사이트 판매. 유튜브 조회수는 이그니트리스 전용으로 따로 넣는다. */
+async function importJapServices(opts = {}) {
+  const maxTotal = opts.maxTotal ?? 16;
+  const maxPerBucket = opts.maxPerBucket ?? 1;
+  const apiKey = await getJapApiKey();
+  if (!apiKey) return { error: 'JAP 키가 없습니다', added: [], count: 0 };
+  await ensureJapCatalogLoaded();
+  if (japCatalogCache.size === 0) return { error: 'JAP 목록을 불러오지 못했습니다', added: [], count: 0 };
+
+  const existingR = await query(`
+    SELECT api_id FROM services
+    WHERE api_id IS NOT NULL AND api_id != '' AND COALESCE(provider,'peakerr')='jap'
+  `);
+  const existing = new Set(existingR.rows.map(r => String(r.api_id)));
+  const byBucket = new Map();
+
+  for (const s of japCatalogCache.values()) {
+    const apiId = String(s.service);
+    if (existing.has(apiId)) continue;
+    const full = `${s.name || ''} ${s.category || ''} ${s.type || ''}`;
+    if (BAD_SERVICE_NAME.test(full)) continue;
+    if (/\blq\b|low quality|cheap|bot\b|fake\b/i.test(full)) continue;
+    if (isJapYoutubeViewService(s)) continue;
+    const score = scorePeakerrService(s);
+    if (score < 140) continue;
+    if (!hasImportQualitySignal(full, score)) continue;
+    const pl = detectPlat(full);
+    if (!SMMKINGS_KR_IMPORT_PLATFORMS.includes(pl)) continue;
+    const typeKo = detectServiceTypeKo(full);
+    if (!SMMKINGS_KR_USEFUL_TYPES.has(typeKo)) continue;
+    const rate = parseFloat(s.rate || 0);
+    if (!(rate > 0)) continue;
+    const key = `${pl}:${typeKo}`;
+    if (!byBucket.has(key)) byBucket.set(key, []);
+    byBucket.get(key).push({ s, pl, typeKo, score, rate });
+  }
+
+  const picked = [];
+  for (const list of byBucket.values()) {
+    list.sort((a, b) => b.score - a.score || a.rate - b.rate);
+    picked.push(...list.slice(0, maxPerBucket));
+  }
+  picked.sort((a, b) => b.score - a.score || a.rate - b.rate);
+  const chosen = picked.slice(0, maxTotal);
+  const added = [];
+  for (const c of chosen) {
+    const s = c.s;
+    const id = `jap${s.service}`;
+    const name = formatJapServiceName(s, c.pl, c.typeKo);
+    const description = `${PL_DISPLAY_KO[c.pl] || c.pl} ${c.typeKo} 상품입니다. 공개 링크를 넣고 주문하면 됩니다.`;
+    const hasRefill = (s.refill || /refill|guarantee/i.test(`${s.name || ''} ${s.category || ''}`)) ? 1 : 0;
+    await query(`
+      INSERT INTO services(id,name,pl,rate,min,max,description,api_id,active,refill_guaranteed,provider)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,1,$9,'jap')
+      ON CONFLICT(id) DO UPDATE SET
+        name=EXCLUDED.name, pl=EXCLUDED.pl, rate=EXCLUDED.rate, min=EXCLUDED.min, max=EXCLUDED.max,
+        description=EXCLUDED.description, api_id=EXCLUDED.api_id, active=1,
+        refill_guaranteed=EXCLUDED.refill_guaranteed, provider='jap',
+        inactive_note='', replace_service_id=NULL
+    `, [
+      id, name, c.pl, c.rate,
+      Math.max(1, parseInt(s.min, 10) || 10),
+      parseInt(s.max, 10) || 1000000,
+      description, String(s.service), hasRefill
+    ]);
+    await linkServiceToAllSites(id);
+    added.push({ id, name, pl: c.pl, apiId: String(s.service) });
+  }
+  if (added.length) console.log(`⭐ JAP 중요 상품 ${added.length}개 추가`);
+  return { ok: true, added, count: added.length, catalog: japCatalogCache.size };
+}
+
+/** JAP 유튜브 조회수 — 이그니트리스에만 판매 */
+async function ensureIgnitrisJapYoutubeViews() {
+  await ensureJapCatalogLoaded();
+  if (japCatalogCache.size === 0) return { added: 0, skipped: true };
+  const existingR = await query(`
+    SELECT api_id FROM services
+    WHERE COALESCE(provider,'peakerr')='jap' AND id ~ '^jyv[0-9]'
+  `);
+  const existing = new Set(existingR.rows.map(r => String(r.api_id)));
+  let added = 0, updated = 0, matched = 0;
+  const candidates = [];
+  for (const s of japCatalogCache.values()) {
+    if (!isJapYoutubeViewService(s)) continue;
+    matched++;
+    const rate = parseFloat(s.rate || 0);
+    if (!(rate > 0) || rate > 15) continue;
+    const min = Math.max(1, parseInt(s.min, 10) || 10);
+    if (min >= 20000) continue;
+    const score = scorePeakerrService(s);
+    if (score < 80) continue;
+    candidates.push({ s, rate, score });
+  }
+  candidates.sort((a, b) => b.score - a.score || a.rate - b.rate);
+  for (const c of candidates.slice(0, 24)) {
+    const s = c.s;
+    const apiId = String(s.service);
+    const id = `jyv${apiId}`;
+    const name = formatJapServiceName(s, 'youtube', /shorts|쇼츠/i.test(`${s.name || ''} ${s.category || ''}`) ? '쇼츠 조회수' : '조회수');
+    const description = `YouTube 조회수 상품입니다. 영상 링크를 넣고 주문하면 됩니다.`;
+    const hasRefill = (s.refill || /refill|guarantee|lifetime|non[- ]?drop/i.test(`${s.name || ''}`)) ? 1 : 0;
+    const already = existing.has(apiId);
+    await query(`
+      INSERT INTO services(id,name,pl,rate,min,max,description,api_id,active,refill_guaranteed,provider)
+      VALUES($1,$2,'youtube',$3,$4,$5,$6,$7,1,$8,'jap')
+      ON CONFLICT(id) DO UPDATE SET
+        name=EXCLUDED.name, rate=EXCLUDED.rate, min=EXCLUDED.min, max=EXCLUDED.max,
+        api_id=EXCLUDED.api_id, refill_guaranteed=EXCLUDED.refill_guaranteed,
+        provider='jap', active=1, inactive_note='', replace_service_id=NULL
+    `, [
+      id, name, c.rate,
+      Math.max(1, parseInt(s.min, 10) || 10),
+      parseInt(s.max, 10) || 1000000,
+      description, apiId, hasRefill
+    ]);
+    await linkServiceToAllSites(id);
+    if (already) updated++;
+    else added++;
+  }
+  if (added || updated) console.log(`▶ 이그니트리스 JAP 유튜브 조회수: 추가 ${added} · 갱신 ${updated} · 후보 ${matched}`);
+  return { added, updated, matched };
 }
 
 const NAVER_SERVICE_RE = /naver|네이버|smart\s*store|스마트스토어|서로이웃|플레이스|지식인/i;
@@ -8508,7 +8671,7 @@ async function syncActiveCatalogToPartnerSites() {
       SELECT $1, s.id, 1
       FROM services s
       WHERE s.active=1
-        AND ($1 = $2 OR s.id !~ '^(iyv|ipv)[0-9]')
+        AND ($1 = $2 OR s.id !~ '^(iyv|ipv|jyv)[0-9]')
       ON CONFLICT (site_id, service_id) DO NOTHING
     `, [site.id, IGNITRIS_SITE_ID]);
     linked += ins.rowCount || 0;
@@ -8520,7 +8683,7 @@ async function syncActiveCatalogToPartnerSites() {
     if (site.id !== IGNITRIS_SITE_ID) {
       await query(`
         UPDATE site_services SET active=0
-        WHERE site_id=$1 AND service_id ~ '^(iyv|ipv)[0-9]' AND active=1
+        WHERE site_id=$1 AND service_id ~ '^(iyv|ipv|jyv)[0-9]' AND active=1
       `, [site.id]);
     }
   }
@@ -8545,6 +8708,7 @@ async function runDailyCatalogUpdate(opts = {}) {
     const hot = await importHotPeakerrServices({ maxPerPlatform: 2, minScore: 140 }).catch(e => ({ error: e.message, count: 0, added: [] }));
     const korea = await importSmmkingsKoreaServices({ notify: false, maxPerBucket: 1 }).catch(e => ({ error: e.message, count: 0, added: [] }));
     const kings = await importSmmkingsImportantServices({ maxTotal: 8, maxPerBucket: 1 }).catch(e => ({ error: e.message, count: 0, added: [] }));
+    const jap = await importJapServices({ maxTotal: 16, maxPerBucket: 1 }).catch(e => ({ error: e.message, count: 0, added: [] }));
     const niche = await importNichePeakerrServices({ notify: false, maxNichePerPlatform: 2, maxBonusPerBucket: 1 }).catch(e => ({ error: e.message, count: 0, added: [] }));
     const pin = await importKoreanAndPinterestServices({ notify: false }).catch(e => ({ error: e.message, count: 0, added: [] }));
     const vn = await importVietnamInstagramTiktokServices({ notify: false, maxPerPlatform: 2 }).catch(e => ({ error: e.message, count: 0, added: [] }));
@@ -8557,7 +8721,7 @@ async function runDailyCatalogUpdate(opts = {}) {
     const afterR = await query(`SELECT COUNT(*)::int AS c FROM services WHERE active=1`);
     const after = afterR.rows[0]?.c || 0;
     const addedItems = []
-      .concat(durable.added || [], hot.added || [], korea.added || [], kings.added || [], niche.added || [], pin.added || [], vn.added || []);
+      .concat(durable.added || [], hot.added || [], korea.added || [], kings.added || [], jap.added || [], niche.added || [], pin.added || [], vn.added || []);
     const added = addedItems.length;
     const hidden = pruned.total || 0;
     await setGlobalSetting('daily_catalog_update_last', kstTodayYmd());
@@ -9413,7 +9577,7 @@ app.get('/api/services', async (req, res) => {
       `, [site.id]);
       serviceRows = ssR.rows;
       serviceRows = filterPartnerServiceRows(serviceRows);
-      const totalActiveR = await query(`SELECT COUNT(*)::int AS c FROM services WHERE active=1 AND id !~ '^(iyv|ipv)[0-9]'`);
+      const totalActiveR = await query(`SELECT COUNT(*)::int AS c FROM services WHERE active=1 AND id !~ '^(iyv|ipv|jyv)[0-9]'`);
       const totalActive = totalActiveR.rows[0]?.c || 0;
       const minHealthy = Math.max(5, Math.floor(totalActive * 0.1));
       // site_services 없음/전체 OFF/깨진 상태(극소 활성) → 전체 노출 + 자동 복구
@@ -9427,7 +9591,7 @@ app.get('/api/services', async (req, res) => {
         serviceRows = serviceRows.filter(s => siteMaySellService(site.id, s.id));
       }
     } else {
-      const allR = await query(`SELECT * FROM services WHERE active=1 AND id !~ '^(iyv|ipv)[0-9]' ORDER BY id`);
+      const allR = await query(`SELECT * FROM services WHERE active=1 AND id !~ '^(iyv|ipv|jyv)[0-9]' ORDER BY id`);
       serviceRows = allR.rows;
     }
     const isSuperAdmin = svcPayload?.role === 'superadmin';
@@ -11373,11 +11537,37 @@ app.post('/api/super/daily-catalog-update', requireSuperAdmin, async (req, res) 
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+app.post('/api/super/import-jap', requireSuperAdmin, async (req, res) => {
+  try {
+    const general = await importJapServices({
+      maxTotal: Math.min(24, parseInt(req.body?.maxTotal, 10) || 16),
+      maxPerBucket: 1
+    });
+    const views = await ensureIgnitrisJapYoutubeViews();
+    await pruneIgnitrisYoutubeViews().catch(() => null);
+    await restrictIgnitrisOnlyServices();
+    await syncActiveCatalogToPartnerSites();
+    const countR = await query(`
+      SELECT
+        COUNT(*) FILTER (WHERE active=1 AND id ~ '^jap[0-9]')::int AS general,
+        COUNT(*) FILTER (WHERE active=1 AND id ~ '^jyv[0-9]')::int AS views
+      FROM services
+    `);
+    res.json({
+      ok: true,
+      general,
+      views,
+      activeJap: countR.rows[0]?.general || 0,
+      activeJapViews: countR.rows[0]?.views || 0
+    });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 app.post('/api/super/import-ignitris-youtube', requireSuperAdmin, async (req, res) => {
   try {
     const pruned = await pruneIgnitrisYoutubeViews();
     ensureIgnitrisYoutubeViews().catch(e => console.log('이그니트리스 유튜브 조회수 수동:', e.message));
-    const countR = await query(`SELECT COUNT(*)::int AS c FROM services WHERE active=1 AND id ~ '^(iyv|ipv)[0-9]'`);
+    const countR = await query(`SELECT COUNT(*)::int AS c FROM services WHERE active=1 AND id ~ '^(iyv|ipv|jyv)[0-9]'`);
     res.json({ ok: true, started: true, pruned, activeIgnitrisOnly: countR.rows[0]?.c || 0 });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
