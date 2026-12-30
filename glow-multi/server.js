@@ -21,8 +21,9 @@ if (dns.setDefaultResultOrder) dns.setDefaultResultOrder('ipv4first');
 
 const peakerrHttpsAgent = new https.Agent({ keepAlive: true, family: 4, maxSockets: 8 });
 const smmkingsHttpsAgent = new https.Agent({ keepAlive: true, family: 4, maxSockets: 8 });
-const PANEL_HOSTS = { peakerr: 'peakerr.com', smmkings: 'smmkings.com' };
-const PANEL_AGENTS = { peakerr: peakerrHttpsAgent, smmkings: smmkingsHttpsAgent };
+const japHttpsAgent = new https.Agent({ keepAlive: true, family: 4, maxSockets: 8 });
+const PANEL_HOSTS = { peakerr: 'peakerr.com', smmkings: 'smmkings.com', jap: 'justanotherpanel.com' };
+const PANEL_AGENTS = { peakerr: peakerrHttpsAgent, smmkings: smmkingsHttpsAgent, jap: japHttpsAgent };
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -321,6 +322,7 @@ async function initDB() {
   const defaults = {
     peakerr_api_key: process.env.PEAKERR_API_KEY || '',
     smmkings_api_key: process.env.SMMKINGS_API_KEY || '',
+    jap_api_key: process.env.JAP_API_KEY || '',
     tg_token: process.env.TG_TOKEN || '',
     tg_chat: process.env.TG_CHAT || '',
     super_margin: '50',  // 슈퍼관리자 마진율 (%)
@@ -1938,7 +1940,10 @@ function isValidPeakerrApiKey(key) {
 const isValidPanelApiKey = isValidPeakerrApiKey;
 
 function normalizeProvider(p) {
-  return String(p || 'peakerr').toLowerCase() === 'smmkings' ? 'smmkings' : 'peakerr';
+  const s = String(p || 'peakerr').toLowerCase();
+  if (s === 'smmkings') return 'smmkings';
+  if (s === 'jap' || s === 'justanotherpanel') return 'jap';
+  return 'peakerr';
 }
 function serviceProvider(svc) {
   return normalizeProvider(svc?.provider || svc?.api_provider);
@@ -1951,9 +1956,12 @@ const PEAKERR_KEY_BACKUP = 'peakerr_api_key_backup';
 const PEAKERR_KEY_VERIFIED = 'peakerr_api_key_verified_at';
 const SMMKINGS_KEY_BACKUP = 'smmkings_api_key_backup';
 const SMMKINGS_KEY_VERIFIED = 'smmkings_api_key_verified_at';
+const JAP_KEY_BACKUP = 'jap_api_key_backup';
+const JAP_KEY_VERIFIED = 'jap_api_key_verified_at';
 /** 메모리 캐시 — DB 조회·연결 실패 시에도 작업 키 유지 */
 let _peakerrWorkingKey = '';
 let _smmkingsWorkingKey = '';
+let _japWorkingKey = '';
 
 async function readPeakerrKeyRaw(settingKey) {
   const r = await query(`SELECT value FROM global_settings WHERE key=$1`, [settingKey]);
@@ -2121,8 +2129,88 @@ async function reconcileSmmkingsApiKey(opts = {}) {
   return { ok: false, error: '연동 B 키 미설정 또는 연결 실패' };
 }
 
+async function getJapApiKey() {
+  if (isValidPanelApiKey(_japWorkingKey)) return _japWorkingKey;
+  const candidates = [
+    await readPeakerrKeyRaw('jap_api_key'),
+    await readPeakerrKeyRaw(JAP_KEY_BACKUP),
+    String(process.env.JAP_API_KEY || '').trim()
+  ];
+  for (const c of candidates) {
+    if (isValidPanelApiKey(c)) {
+      _japWorkingKey = c;
+      return c;
+    }
+  }
+  return '';
+}
+
+async function saveJapApiKeySafely(newKey) {
+  const v = String(newKey || '').trim();
+  if (!isValidPanelApiKey(v)) {
+    return { ok: false, error: 'JAP 키 형식이 올바르지 않습니다. 키 전체를 다시 붙여넣으세요.' };
+  }
+  const current = await getJapApiKey();
+  const test = await fetchPanelBalance('jap', v);
+  if (!test.ok) {
+    return {
+      ok: false,
+      error: (test.error || 'JAP 연결 실패') + ' — 키가 저장되지 않았습니다.'
+    };
+  }
+  if (current && current !== v && isValidPanelApiKey(current)) {
+    await setGlobalSetting(JAP_KEY_BACKUP, current);
+  }
+  await setGlobalSetting('jap_api_key', v);
+  await setGlobalSetting(JAP_KEY_BACKUP, v);
+  await setGlobalSetting(JAP_KEY_VERIFIED, new Date().toISOString());
+  _japWorkingKey = v;
+  console.log(`🔒 JAP API 키 저장 (…${v.slice(-4)}) · $${test.balance.toFixed(2)}`);
+  return { ok: true, balance: test.balance, unchanged: current === v };
+}
+
+async function reconcileJapApiKey(opts = {}) {
+  const silent = !!opts.silent;
+  const primary = await readPeakerrKeyRaw('jap_api_key');
+  if (isValidPanelApiKey(primary)) {
+    const test = await fetchPanelBalance('jap', primary);
+    if (test.ok) {
+      _japWorkingKey = primary;
+      await setGlobalSetting(JAP_KEY_BACKUP, primary);
+      if (!silent) console.log(`✓ JAP API 정상 · $${test.balance.toFixed(2)}`);
+      return { ok: true, balance: test.balance, source: 'primary' };
+    }
+  }
+  const backup = await readPeakerrKeyRaw(JAP_KEY_BACKUP);
+  if (isValidPanelApiKey(backup) && backup !== primary) {
+    const test = await fetchPanelBalance('jap', backup);
+    if (test.ok) {
+      await setGlobalSetting('jap_api_key', backup);
+      _japWorkingKey = backup;
+      console.log(`🔒 JAP API 키 백업 복구 (…${backup.slice(-4)}) · $${test.balance.toFixed(2)}`);
+      return { ok: true, balance: test.balance, source: 'backup', restored: true };
+    }
+  }
+  const envKey = String(process.env.JAP_API_KEY || '').trim();
+  if (isValidPanelApiKey(envKey)) {
+    const test = await fetchPanelBalance('jap', envKey);
+    if (test.ok) {
+      await setGlobalSetting('jap_api_key', envKey);
+      await setGlobalSetting(JAP_KEY_BACKUP, envKey);
+      _japWorkingKey = envKey;
+      console.log(`🔒 JAP API 키 ENV 복구 · $${test.balance.toFixed(2)}`);
+      return { ok: true, balance: test.balance, source: 'env', restored: true };
+    }
+  }
+  if (!silent) console.log('⚠️ JAP 키 없거나 연결 실패');
+  return { ok: false, error: 'JAP 키 미설정 또는 연결 실패' };
+}
+
 async function getPanelApiKey(provider) {
-  return normalizeProvider(provider) === 'smmkings' ? getSmmkingsApiKey() : getPeakerrApiKey();
+  const prov = normalizeProvider(provider);
+  if (prov === 'smmkings') return getSmmkingsApiKey();
+  if (prov === 'jap') return getJapApiKey();
+  return getPeakerrApiKey();
 }
 
 function peakerrBalanceErrorKo(msg) {
@@ -2388,6 +2476,9 @@ function stripSupplierBrand(msg) {
   t = t.replace(/SMM\s*Kings?/gi, '');
   t = t.replace(/SMMKings?/gi, '');
   t = t.replace(/smmkings\.com/gi, '');
+  t = t.replace(/justanotherpanel\.com/gi, '');
+  t = t.replace(/JustAnotherPanel/gi, '');
+  t = t.replace(/\bJAP\b/g, '');
   t = t.replace(/Perfect\s*Panel/gi, '');
   t = t.replace(/\bSMM\b/gi, '');
   t = t.replace(/킹즈/g, '');
@@ -2582,7 +2673,7 @@ function ignitrisSupplierUsdPer1k(svc) {
   const apiId = String(svc?.api_id || '');
   const prov = serviceProvider(svc);
   if (apiId) {
-    const remote = (prov === 'smmkings' ? smmkingsCatalogCache : peakerrCatalogCache).get(apiId);
+    const remote = catalogCacheFor(prov).get(apiId);
     const raw = parseFloat(remote?.rate);
     if (raw > 0) return raw;
   }
@@ -2789,8 +2880,12 @@ async function checkRateLimit(key, maxPerMinute = 60) {
 /** Peakerr 카탈로그 캐시 (주문 대체·min/max 검증용) */
 let peakerrCatalogCache = new Map();
 let smmkingsCatalogCache = new Map();
+let japCatalogCache = new Map();
 function catalogCacheFor(provider) {
-  return normalizeProvider(provider) === 'smmkings' ? smmkingsCatalogCache : peakerrCatalogCache;
+  const prov = normalizeProvider(provider);
+  if (prov === 'smmkings') return smmkingsCatalogCache;
+  if (prov === 'jap') return japCatalogCache;
+  return peakerrCatalogCache;
 }
 /** 동시 주문 방지 — site+link 단위 (Peakerr 중복 전송 차단) */
 const orderPlacementLocks = new Map();
@@ -3205,6 +3300,61 @@ async function ensureSmmkingsCatalogLoaded(opts = {}) {
   await syncSmmkingsCatalog();
 }
 
+async function syncJapCatalog() {
+  try {
+    const apiKey = await getJapApiKey();
+    if (!apiKey) return { skipped: true };
+    const resp = await panelFetch('jap', { key: apiKey, action: 'services' }, { timeoutMs: 90000 });
+    const services = await resp.json();
+    if (!Array.isArray(services)) return { skipped: true };
+    const map = new Map();
+    services.forEach(s => map.set(String(s.service), s));
+    japCatalogCache = map;
+
+    const glowR = await query(`
+      SELECT id, name, api_id, rate, min, max, active FROM services
+      WHERE api_id IS NOT NULL AND api_id != ''
+        AND COALESCE(provider,'peakerr')='jap'
+    `);
+    let disabled = 0, priceChanged = 0;
+    for (const glowSvc of glowR.rows) {
+      const remote = map.get(String(glowSvc.api_id));
+      if (!remote) {
+        if (glowSvc.active === 1) {
+          await hideServiceWithNote(glowSvc.id, '공급 목록에서 삭제·중단됨');
+          disabled++;
+        }
+        continue;
+      }
+      const newRate = parseFloat(remote.rate);
+      const oldRate = parseFloat(glowSvc.rate);
+      const pMin = Math.max(1, parseInt(remote.min, 10) || glowSvc.min || 1);
+      const pMax = parseInt(remote.max, 10) || glowSvc.max || 10000000;
+      await query(`UPDATE services SET min=$1, max=$2 WHERE id=$3`, [pMin, pMax, glowSvc.id]);
+      if (newRate > 0 && oldRate > 0 && Math.abs(newRate - oldRate) / oldRate > 0.05) {
+        await query(`UPDATE services SET rate=$1 WHERE id=$2`, [newRate, glowSvc.id]);
+        priceChanged++;
+      }
+    }
+    if (disabled || priceChanged) {
+      console.log(`✅ JAP 동기화: 비활성 ${disabled} · 가격 ${priceChanged}`);
+    }
+    return { disabled, priceChanged, checked: glowR.rows.length, catalog: map.size };
+  } catch (e) {
+    console.log('JAP 카탈로그 동기화:', e.message);
+    return { skipped: true, error: e.message };
+  }
+}
+
+async function ensureJapCatalogLoaded(opts = {}) {
+  if (japCatalogCache.size > 0) return;
+  if (opts.background) {
+    syncJapCatalog().catch(e => console.log('JAP 카탈로그 백그라운드:', e.message));
+    return;
+  }
+  await syncJapCatalog();
+}
+
 /** 완료가 한 번도 없는 상품 — 시드여도 다시 켜지 않음 */
 async function getUnreliableServiceIds() {
   const rows = await getUnreliableServiceDetails();
@@ -3616,6 +3766,12 @@ async function resolveOrderService(sid) {
     if (prov === 'smmkings') {
       await ensureSmmkingsCatalogLoaded().catch(() => null);
       if (smmkingsCatalogCache.has(String(row.api_id))) {
+        await query(`UPDATE services SET active=1 WHERE id=$1`, [row.id]);
+        return { ...row, active: 1 };
+      }
+    } else if (prov === 'jap') {
+      await ensureJapCatalogLoaded().catch(() => null);
+      if (japCatalogCache.has(String(row.api_id))) {
         await query(`UPDATE services SET active=1 WHERE id=$1`, [row.id]);
         return { ...row, active: 1 };
       }
@@ -4767,7 +4923,7 @@ async function enrichIgnitrisYoutubeViewDescriptions() {
     while (cursor < pending.length) {
       const row = pending[cursor++];
       const provider = String(row.id).startsWith('iyv') ? 'smmkings' : 'peakerr';
-      const remoteSvc = (provider === 'smmkings' ? smmkingsCatalogCache : peakerrCatalogCache).get(String(row.api_id || '')) || {
+      const remoteSvc = catalogCacheFor(provider).get(String(row.api_id || '')) || {
         name: row.name, min: row.min, max: row.max, refill: Number(row.refill_guaranteed) === 1
       };
       const remote = await fetchPanelServiceDescription(provider, row.api_id);
@@ -7231,6 +7387,7 @@ async function reconcileServiceCatalog(opts = {}) {
 
     const sync = await syncPeakerrServices();
     await syncSmmkingsCatalog().catch(e => console.log('SMMKings 동기화:', e.message));
+    await syncJapCatalog().catch(e => console.log('JAP 동기화:', e.message));
     await ensureSmmkingsSeedServices().catch(e => console.log('SMMKings 시드:', e.message));
     await ensureIgnitrisYoutubeViews().catch(e => console.log('이그니트리스 유튜브 조회수:', e.message));
     await pruneServiceCatalog({ maxPerPlatform: 28, notify: false }).catch(() => null);
@@ -9511,6 +9668,12 @@ app.post('/api/orders', requireAuth, async (req, res) => {
         await hideServiceWithNote(svc.id, '공급이 중단되어 판매를 중단했습니다.');
         return res.json({ error: '이 상품은 공급이 중단되어 주문할 수 없습니다. 다른 상품을 선택해주세요.' });
       }
+    } else if (prov === 'jap') {
+      await ensureJapCatalogLoaded().catch(() => null);
+      if (japCatalogCache.size > 0 && !japCatalogCache.has(String(svc.api_id))) {
+        await hideServiceWithNote(svc.id, '공급이 중단되어 판매를 중단했습니다.');
+        return res.json({ error: '이 상품은 공급이 중단되어 주문할 수 없습니다. 다른 상품을 선택해주세요.' });
+      }
     } else {
       await ensurePeakerrCatalogLoaded().catch(() => null);
       if (peakerrCatalogCache.size > 0 && !peakerrCatalogCache.has(String(svc.api_id))) {
@@ -9543,6 +9706,7 @@ async function placeOrderHandler(req, res, ctx) {
     let usedOrderCostKrw = orderCostKrw;
 
     if (provider === 'smmkings') ensureSmmkingsCatalogLoaded({ background: true });
+    else if (provider === 'jap') ensureJapCatalogLoaded({ background: true });
     else ensurePeakerrCatalogLoaded({ background: true });
 
     // 선택한 상품 기준만 검사 (대체 SKU는 실제 전환 시에만 재검사 — 과다 차단 방지)
@@ -10649,7 +10813,7 @@ app.post('/api/admin/settings/save', requireAdmin, async (req, res) => {
     const { key, value } = req.body;
     const isSuperAdmin = req.session.role === 'superadmin';
     const adminErr = (msg) => res.json({ error: neutralAdminMsg(msg, isSuperAdmin) });
-    const superOnly = ['peakerr_api_key', 'smmkings_api_key', 'tg_token', 'tg_chat', 'resend_api_key', 'email_from'];
+    const superOnly = ['peakerr_api_key', 'smmkings_api_key', 'jap_api_key', 'tg_token', 'tg_chat', 'resend_api_key', 'email_from'];
     if (superOnly.includes(key)) {
       if (isSuperAdmin) {
         const v = String(value || '').trim();
@@ -10661,6 +10825,12 @@ app.post('/api/admin/settings/save', requireAdmin, async (req, res) => {
             peakerrTest: { balance: saved.balance },
             locked: true
           });
+        }
+        if (key === 'jap_api_key') {
+          const saved = await saveJapApiKeySafely(v);
+          if (!saved.ok) return res.json({ error: saved.error });
+          await syncJapCatalog().catch(() => null);
+          return res.json({ ok: true, japTest: { balance: saved.balance }, locked: true });
         }
         if (key === 'resend_api_key' && v && !v.startsWith('re_')) {
           return res.json({ error: 'Resend API 키 형식이 아닙니다 (re_ 로 시작).' });
@@ -12531,7 +12701,7 @@ app.post('/api/super/exrate-sync', requireSuperAdmin, async (req, res) => {
 app.post('/api/super/settings/save', requireSuperAdmin, async (req, res) => {
   try {
     const { key, value } = req.body;
-    const allowed = ['super_margin', 'global_site_margin', 'global_exrate', 'peakerr_api_key', 'smmkings_api_key', 'tg_token', 'tg_chat', 'resend_api_key', 'email_from', 'ticket_notify_secret'];
+    const allowed = ['super_margin', 'global_site_margin', 'global_exrate', 'peakerr_api_key', 'smmkings_api_key', 'jap_api_key', 'tg_token', 'tg_chat', 'resend_api_key', 'email_from', 'ticket_notify_secret'];
     if (!allowed.includes(key)) return res.json({ error: '잘못된 설정 키' });
     const v = String(value || '').trim();
     if (key === 'peakerr_api_key') {
@@ -12551,6 +12721,16 @@ app.post('/api/super/settings/save', requireSuperAdmin, async (req, res) => {
       return res.json({
         ok: true,
         smmkingsTest: { balance: saved.balance },
+        locked: true
+      });
+    }
+    if (key === 'jap_api_key') {
+      const saved = await saveJapApiKeySafely(v);
+      if (!saved.ok) return res.json({ error: saved.error });
+      await syncJapCatalog().catch(() => null);
+      return res.json({
+        ok: true,
+        japTest: { balance: saved.balance },
         locked: true
       });
     }
@@ -12606,6 +12786,18 @@ app.get('/api/super/dashboard', requireSuperAdmin, async (req, res) => {
     }
     if (skBal.ok) smmkingsBalance = skBal.balance.toFixed(2);
     else smmkingsBalanceError = skBal.error;
+    let japBalance = null, japBalanceError = null;
+    let japKey = await getJapApiKey();
+    let japBal = await fetchPanelBalance('jap', japKey);
+    if (!japBal.ok) {
+      const japRec = await reconcileJapApiKey({ silent: true });
+      if (japRec.ok) {
+        japKey = await getJapApiKey();
+        japBal = await fetchPanelBalance('jap', japKey);
+      }
+    }
+    if (japBal.ok) japBalance = japBal.balance.toFixed(2);
+    else japBalanceError = japBal.error;
     const siteStats = await Promise.all(sites.rows.map(async s => {
       const uc = await query(`SELECT COUNT(*) as c FROM users WHERE site_id=$1 AND role='user'`, [s.id]);
       const oc = await query(`SELECT COUNT(*) as c FROM orders WHERE site_id=$1 AND ${EXCLUDE}`, [s.id]);
@@ -12658,6 +12850,9 @@ app.get('/api/super/dashboard', requireSuperAdmin, async (req, res) => {
       smmkingsBalance,
       smmkingsBalanceError,
       smmkingsLocked: !!(skKey && skBal.ok),
+      japBalance,
+      japBalanceError,
+      japLocked: !!(japKey && japBal.ok),
       myProfit: Math.round(myProfitKrw),
       globalExrate: parseFloat((await getGlobalSetting('global_exrate')) || '1500')
     });
@@ -12986,6 +13181,8 @@ app.listen(PORT, async () => {
   
   reconcilePeakerrApiKey({ silent: false }).catch(e => console.log('Peakerr 키 시작 점검:', e.message));
   reconcileSmmkingsApiKey({ silent: false }).catch(e => console.log('SMMKings 키 시작 점검:', e.message));
+  reconcileJapApiKey({ silent: false }).catch(e => console.log('JAP 키 시작 점검:', e.message));
+  syncJapCatalog().catch(e => console.log('JAP 카탈로그 시작:', e.message));
   ensureSmmkingsSeedServices()
     .then(() => ensureIgnitrisYoutubeViews())
     .catch(e => console.log('SMMKings 시드:', e.message));

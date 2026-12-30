@@ -2018,6 +2018,7 @@ body.partner-intro-lock #pg-dash{visibility:hidden!important}
           <div class="sc"><div style="font-size:10px;letter-spacing:.1em;color:var(--tl);font-weight:700;text-transform:uppercase;margin-bottom:5px">크레딧 지급합</div><div style="font-size:22px;font-weight:800;color:#c2410c" id="sTotalCreditRecv" class="amount-mask">₩0</div></div>
           <div class="sc"><div style="font-size:10px;letter-spacing:.1em;color:var(--tl);font-weight:700;text-transform:uppercase;margin-bottom:5px">🔑 연동 A 잔액 <span id="sApiLock" style="font-size:9px;color:#10B981;display:none">🔒잠금</span></div><div style="font-size:22px;font-weight:800;color:#10B981" id="sApiBalance">-</div></div>
           <div class="sc" style="background:linear-gradient(135deg,#ecfdf5,#d1fae5);border:1px solid #10B981;border-radius:12px"><div style="font-size:10px;letter-spacing:.1em;color:#065F46;font-weight:700;text-transform:uppercase;margin-bottom:5px">🔑 연동 B 잔액 <span id="sSmmkingsLockCard" style="font-size:9px;color:#059669;display:none">🔒잠금</span></div><div style="font-size:22px;font-weight:800;color:#059669" id="sSmmkingsBalance">-</div></div>
+          <div class="sc" style="background:linear-gradient(135deg,#eff6ff,#dbeafe);border:1px solid #3B82F6;border-radius:12px"><div style="font-size:10px;letter-spacing:.1em;color:#1E3A8A;font-weight:700;text-transform:uppercase;margin-bottom:5px">🔑 JAP 잔액 <span id="sJapLockCard" style="font-size:9px;color:#1D4ED8;display:none">🔒잠금</span></div><div style="font-size:22px;font-weight:800;color:#1D4ED8" id="sJapBalance">-</div></div>
         </div>
 
         <div class="admtabs">
@@ -2141,7 +2142,12 @@ body.partner-intro-lock #pg-dash{visibility:hidden!important}
                 <button class="bp bsm" style="padding:9px 16px" onclick="saveGlobalSetting('smmkings_api_key','spSmmkingsKey')">연동 B 저장</button>
               </div>
               <div id="spSmmkingsRes" style="font-size:12px;color:var(--tm)"></div>
-              <div style="font-size:11px;color:#64748b;margin-top:8px">🔒 <strong>안전 잠금</strong> — 연결 테스트 통과한 키만 저장 · 백업 자동복구 · 잘못된 키는 기존 연동 유지<br>한국 인스타·유튜브 등은 <strong>연동 B</strong>로 처리됩니다.</div>
+              <div class="fg" style="margin-top:14px"><label>JAP 키</label><input type="password" id="spJapKey" placeholder="JAP 키 입력"/></div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+                <button class="bp bsm" style="padding:9px 16px" onclick="saveGlobalSetting('jap_api_key','spJapKey')">JAP 저장</button>
+              </div>
+              <div id="spJapRes" style="font-size:12px;color:var(--tm)"></div>
+              <div style="font-size:11px;color:#64748b;margin-top:8px">🔒 <strong>안전 잠금</strong> — 연결 테스트 통과한 키만 저장 · 백업 자동복구 · 잘못된 키는 기존 연동 유지<br>한국 인스타·유튜브 등은 <strong>연동 B</strong>로 처리됩니다. JAP 상품은 <strong>JAP</strong>로 처리됩니다.</div>
             </div>
             <div class="card">
               <div style="font-size:15px;font-weight:800;margin-bottom:12px">📧 비밀번호 찾기 메일 (Resend)</div>
@@ -2814,6 +2820,25 @@ function applyApiBalanceDisplay(d,prefix){
   el.title=(d&&d.apiBalanceError)?d.apiBalanceError:'';
   if(d&&d.apiBalanceError)el.style.color='#EF4444';
   else el.style.color='#10B981';
+}
+function formatJapBalance(d){
+  if(d&&d.japBalance!=null&&d.japBalance!=='')return '$'+parseFloat(d.japBalance).toFixed(2);
+  if(d&&d.japBalanceError){
+    if(String(d.japBalanceError).indexOf('미설정')>=0)return '⚠️ 키 미설정';
+    if(String(d.japBalanceError).indexOf('연결')>=0)return '⚠️ 연결 실패';
+    return '⚠️ '+String(d.japBalanceError).substring(0,24);
+  }
+  return '-';
+}
+function applyJapBalanceDisplay(d){
+  var el=ge('sJapBalance');
+  if(!el)return;
+  var err=!!(d&&d.japBalanceError&&(d.japBalance==null||d.japBalance===''));
+  el.textContent=formatJapBalance(d);
+  el.title=(d&&d.japBalanceError)?d.japBalanceError:'JAP 잔액';
+  el.style.color=err?'#EF4444':'#1D4ED8';
+  var lock=ge('sJapLockCard');
+  if(lock)lock.style.display=(d&&d.japLocked)?'inline':'none';
 }
 function applySmmkingsBalanceDisplay(d){
   var txt=formatSmmkingsBalance(d);
@@ -5036,7 +5061,7 @@ async function saveApiKey(){
 async function saveGlobalSetting(key,inputId){
   var v=ge(inputId).value.trim();
   if(!v||v.includes('설정됨')){toast('값을 입력하세요','err');return}
-  var superKeys=['peakerr_api_key','smmkings_api_key','tg_token','tg_chat','super_margin','global_site_margin','global_exrate','resend_api_key','email_from'];
+  var superKeys=['peakerr_api_key','smmkings_api_key','jap_api_key','tg_token','tg_chat','super_margin','global_site_margin','global_exrate','resend_api_key','email_from'];
   var url=(_isSuperUser()&&superKeys.indexOf(key)>=0)?'/api/super/settings/save':'/api/admin/settings/save';
   var d=await api(url,'POST',{key:key,value:v});
   if(d.error){toast(d.error,'err');return}
@@ -5063,6 +5088,14 @@ async function saveGlobalSetting(key,inputId){
     }else{
       toast('연동 B 연결 실패','err');
     }
+  }else if(key==='jap_api_key'&&d.japTest){
+    if(d.japTest.balance!=null){
+      toast('🔒 JAP 잠금 저장 · $'+parseFloat(d.japTest.balance).toFixed(2)+' ✨','ok');
+      var japRes=ge('spJapRes');
+      if(japRes)japRes.textContent='✅ 연결됨 · $'+parseFloat(d.japTest.balance).toFixed(2);
+    }else{
+      toast('JAP 연결 실패','err');
+    }
   }else{
     toast('저장 완료 ✨','ok');
   }
@@ -5070,7 +5103,7 @@ async function saveGlobalSetting(key,inputId){
     loadSuperDash();
     setTimeout(testApi,300);
   }
-  if(key==='smmkings_api_key') loadSuperDash();
+  if(key==='smmkings_api_key'||key==='jap_api_key') loadSuperDash();
 }
 async function saveSuperMargin(){
   var val=ge('spSuperMargin').value;
@@ -5326,6 +5359,7 @@ async function loadSuperDash(){
   if(ge('sTotalCreditRecv'))ge('sTotalCreditRecv').textContent=gf(d.totalCreditReceivedKrw||0);
   if(ge('sApiBalance'))applyApiBalanceDisplay(d,'sApiBalance');
   applySmmkingsBalanceDisplay(d);
+  applyJapBalanceDisplay(d);
   var lockEl=ge('sApiLock');
   if(lockEl){
     if(d.peakerrLocked){
