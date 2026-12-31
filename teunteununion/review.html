@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <script src="track.js?v=45"></script>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>회원가입 · 진료후기 · 튼튼연합의원</title>
+  <meta name="description" content="튼튼연합의원 회원가입과 진료후기. 이름, 연락처, 주소를 남기고 후기를 작성할 수 있습니다.">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css">
+  <link rel="stylesheet" href="styles.css?v=55">
+  <link rel="stylesheet" href="home.css?v=13">
+</head>
+<body class="home">
+
+  <a class="skip" href="#main">본문으로</a>
+  <header class="site-header">
+    <div class="wrap bar">
+      <a class="brand" href="index.html"><img src="assets/logo.png" alt=""><span class="word"><b>튼튼</b>연합의원</span></a>
+      <button class="menu-btn" type="button" aria-label="메뉴" aria-expanded="false"><span></span></button>
+      <nav data-nav>
+        <a href="about.html">병원소개</a>
+        <a href="greeting.html">인사말</a>
+        <div class="drop"><a href="departments.html">진료과목</a><div class="drop-menu"><a href="obesity.html"><strong>비만클리닉</strong><em>식이 · 주사</em></a><a href="pain.html"><strong>통증치료</strong><em>목 · 허리 · 어깨 · 무릎</em></a><a href="physio.html"><strong>물리치료</strong><em>체형 · 충격파</em></a><a href="skin.html"><strong>피부</strong><em>보툴리눔 · 필러 · 피부</em></a><a href="internal.html"><strong>내과</strong><em>혈압 · 혈당 · 예방접종</em></a></div></div>
+        <a href="visit.html">오시는길</a>
+        <a href="review.html">후기</a>
+        <button class="nav-cta" type="button" data-consult>상담신청</button>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="pm-page-head">
+      <div class="pm-wrap">
+        <p class="pm-crumb"><a href="index.html">홈</a><span>/</span>후기</p>
+        <p class="pm-eyebrow">Review</p>
+        <h1 class="pm-page-title">회원가입 · 진료후기</h1>
+        <p class="pm-page-lead">가입하신 뒤 진료 후기를 남길 수 있습니다.</p>
+      </div>
+    </section>
+
+    <section class="pm-section">
+      <div class="pm-wrap pm-board">
+        <div class="pm-board-forms">
+          <form class="pm-form" id="signupForm">
+            <h2>회원가입</h2>
+            <p class="pm-form-lead">이름, 연락처, 주소만 남기면 됩니다.</p>
+            <label>이름<input name="name" type="text" maxlength="20" autocomplete="name" required></label>
+            <label>연락처<input name="phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="01012345678" required></label>
+            <label>주소<input name="address" type="text" maxlength="120" autocomplete="street-address" required></label>
+            <label>비밀번호<input name="password" type="password" minlength="4" maxlength="40" autocomplete="new-password" required></label>
+            <label class="pm-check"><input name="agree" type="checkbox" required> 개인정보 수집·이용에 동의합니다.</label>
+            <details class="pm-privacy">
+              <summary>개인정보 수집·이용 안내</summary>
+              <p>수집 항목은 이름, 연락처, 주소입니다. 회원 확인과 후기 작성에만 사용합니다. 후기에는 이름 일부만 보이고, 연락처와 주소는 공개하지 않습니다. 동의하지 않으면 가입할 수 없습니다. 삭제 요청은 041-588-5575로 연락해 주세요.</p>
+            </details>
+            <button class="pm-btn pm-btn--navy" type="submit">가입하기</button>
+            <p class="pm-form-msg" id="signupMsg" role="status"></p>
+          </form>
+
+          <form class="pm-form" id="loginForm">
+            <h2>로그인</h2>
+            <p class="pm-form-lead">가입한 연락처와 비밀번호를 입력해 주세요.</p>
+            <label>연락처<input name="phone" type="tel" inputmode="tel" autocomplete="tel" required></label>
+            <label>비밀번호<input name="password" type="password" autocomplete="current-password" required></label>
+            <button class="pm-btn pm-btn--navy" type="submit">로그인</button>
+            <p class="pm-form-msg" id="loginMsg" role="status"></p>
+          </form>
+
+          <form class="pm-form" id="reviewForm" hidden>
+            <h2>후기 작성</h2>
+            <p class="pm-form-lead"><span id="who"></span>님, 진료 후기를 남겨 주세요.</p>
+            <fieldset class="pm-stars">
+              <legend>별점</legend>
+              <label><input type="radio" name="stars" value="5" required> 5</label>
+              <label><input type="radio" name="stars" value="4"> 4</label>
+              <label><input type="radio" name="stars" value="3"> 3</label>
+              <label><input type="radio" name="stars" value="2"> 2</label>
+              <label><input type="radio" name="stars" value="1"> 1</label>
+            </fieldset>
+            <label>후기<textarea name="text" maxlength="400" rows="5" required></textarea></label>
+            <button class="pm-btn pm-btn--navy" type="submit">후기 남기기</button>
+            <button class="pm-btn pm-btn--ghost-ink" type="button" id="logoutBtn">로그아웃</button>
+            <p class="pm-form-msg" id="reviewMsg" role="status"></p>
+          </form>
+        </div>
+
+        <div class="pm-review-list">
+          <h2>등록된 후기</h2>
+          <p class="pm-form-lead">진료 결과는 개인마다 다르며, 치료 전 원장 상담이 필요합니다.</p>
+          <div id="reviewList"><p class="pm-empty">후기를 불러오는 중입니다.</p></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap foot">
+      <div><p class="word"><b>튼튼</b>연합의원</p><p>마취통증의학과 · 정순태 원장</p><a href="tel:041-588-5575">041-588-5575</a></div>
+      <div><p class="foot-label">진료</p><a href="obesity.html">비만클리닉</a><a href="pain.html">통증치료</a><a href="physio.html">물리치료</a><a href="skin.html">피부</a><a href="internal.html">내과</a><a href="review.html">후기</a></div>
+      <div><p class="foot-label">찾아오기</p><p>충남 천안시 서북구 직산읍 삼은3길 1, 1층</p></div>
+    </div>
+    <div class="wrap legal"><p>대표 정순태 · 사업자등록번호 726-26-00908 · 삼은3길 1, 1층</p><p>진료 결과는 개인마다 다르며, 치료 전 원장 상담이 필요합니다.</p></div>
+  </footer>
+  <div class="dock"><a href="tel:041-588-5575">전화</a><button type="button" data-consult>상담신청</button></div>
+  <script src="site.js?v=56"></script>
+  <script src="review.js?v=1"></script>
+</body>
+</html>
