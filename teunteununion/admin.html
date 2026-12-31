@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <title>관리자 · 튼튼연합의원</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css">
+  <link rel="stylesheet" href="styles.css?v=55">
+  <link rel="stylesheet" href="home.css?v=14">
+</head>
+<body class="home">
+  <main id="main">
+    <section class="pm-page-head">
+      <div class="pm-wrap">
+        <p class="pm-crumb"><a href="review.html">후기</a><span>/</span>관리자</p>
+        <p class="pm-eyebrow">Admin</p>
+        <h1 class="pm-page-title">회원 · 후기 관리</h1>
+        <p class="pm-page-lead">가입한 회원과 후기를 확인하고 정리할 수 있습니다.</p>
+      </div>
+    </section>
+    <section class="pm-section">
+      <div class="pm-wrap">
+        <form class="pm-form" id="adminForm" autocomplete="off" style="max-width:420px">
+          <label>관리자 번호<input name="admin_key" type="password" autocomplete="new-password" required></label>
+          <button class="pm-btn pm-btn--navy" type="submit">들어가기</button>
+          <p class="pm-form-msg" id="adminMsg" role="status"></p>
+        </form>
+
+        <div id="adminBody" hidden>
+          <div class="pm-admin-bar">
+            <p class="pm-form-lead" id="adminCount"></p>
+            <button class="pm-btn pm-btn--line" type="button" id="adminOut">나가기</button>
+          </div>
+
+          <h2>가입 회원</h2>
+          <div id="memberList"></div>
+
+          <h2>후기</h2>
+          <div id="adminReviews"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+  <script>
+    const API = "https://teunteun-board.siastreet.workers.dev";
+    const form = document.getElementById("adminForm");
+    const msg = document.getElementById("adminMsg");
+    const body = document.getElementById("adminBody");
+    const keyInput = form.querySelector("input");
+    keyInput.value = "";
+
+    function esc(value) {
+      return String(value || "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
+    }
+    function key() { return sessionStorage.getItem("tt_board_admin") || ""; }
+
+    async function load(adminKey) {
+      const res = await fetch(API + "/admin", { headers: { Authorization: "Bearer " + adminKey } });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "확인할 수 없습니다.");
+      sessionStorage.setItem("tt_board_admin", adminKey);
+      form.hidden = true;
+      body.hidden = false;
+      const members = data.members || [];
+      const reviews = data.reviews || [];
+      document.getElementById("adminCount").textContent = "회원 " + members.length + "명 · 후기 " + reviews.length + "개";
+      document.getElementById("memberList").innerHTML = members.length ? (
+        '<table class="pm-admin-table"><thead><tr><th>이름</th><th>연락처</th><th>주소</th><th>가입일</th><th></th></tr></thead><tbody>' +
+        members.map((item) => '<tr><td>' + esc(item.name) + '</td><td>' + esc(item.phone) + '</td><td>' + esc(item.address) + '</td><td>' + esc((item.created || "").slice(0, 10)) + '</td><td><button type="button" data-del-member="' + esc(item.phone) + '">삭제</button></td></tr>').join("") +
+        "</tbody></table>"
+      ) : '<p class="pm-empty">가입한 회원이 없습니다.</p>';
+      document.getElementById("adminReviews").innerHTML = reviews.length ? (
+        '<table class="pm-admin-table"><thead><tr><th>이름</th><th>연락처</th><th>별점</th><th>후기</th><th>상태</th><th></th></tr></thead><tbody>' +
+        reviews.map((item) => '<tr><td>' + esc(item.name) + '</td><td>' + esc(item.phone) + '</td><td>' + esc(item.stars) + '</td><td>' + esc(item.text) + '</td><td>' + (item.hidden ? "숨김" : "공개") + '</td><td class="pm-admin-actions"><button type="button" data-hide="' + esc(item.id) + '" data-hidden="' + (item.hidden ? "0" : "1") + '">' + (item.hidden ? "다시 공개" : "숨기기") + '</button><button type="button" data-del-review="' + esc(item.id) + '">삭제</button></td></tr>').join("") +
+        "</tbody></table>"
+      ) : '<p class="pm-empty">등록된 후기가 없습니다.</p>';
+    }
+
+    async function post(path, payload) {
+      const res = await fetch(API + path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer " + key() },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "처리하지 못했습니다.");
+    }
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      msg.textContent = "";
+      try { await load(keyInput.value); keyInput.value = ""; }
+      catch (err) { msg.textContent = err.message; }
+    });
+
+    body.addEventListener("click", async (event) => {
+      const hide = event.target.closest("[data-hide]");
+      const delReview = event.target.closest("[data-del-review]");
+      const delMember = event.target.closest("[data-del-member]");
+      try {
+        if (hide) await post("/admin/hide", { id: hide.dataset.hide, hidden: hide.dataset.hidden === "1" });
+        else if (delReview) {
+          if (!confirm("이 후기를 삭제할까요?")) return;
+          await post("/admin/review-delete", { id: delReview.dataset.delReview });
+        } else if (delMember) {
+          if (!confirm("이 회원과 그 회원의 후기를 삭제할까요?")) return;
+          await post("/admin/member-delete", { phone: delMember.dataset.delMember });
+        } else return;
+        await load(key());
+      } catch (err) {
+        msg.textContent = err.message;
+      }
+    });
+
+    document.getElementById("adminOut").addEventListener("click", () => {
+      sessionStorage.removeItem("tt_board_admin");
+      body.hidden = true;
+      form.hidden = false;
+      keyInput.value = "";
+    });
+
+    const saved = sessionStorage.getItem("tt_board_admin");
+    if (saved) load(saved).catch(() => sessionStorage.removeItem("tt_board_admin"));
+  </script>
+</body>
+</html>

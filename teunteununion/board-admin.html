@@ -2,78 +2,13 @@
 <html lang="ko">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="refresh" content="0; url=admin.html">
+  <link rel="canonical" href="admin.html">
   <meta name="robots" content="noindex,nofollow">
-  <title>회원·후기 확인 · 튼튼연합의원</title>
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css">
-  <link rel="stylesheet" href="styles.css?v=55">
-  <link rel="stylesheet" href="home.css?v=13">
+  <title>관리자 · 튼튼연합의원</title>
+  <script>location.replace("admin.html");</script>
 </head>
-<body class="home">
-  <main id="main">
-    <section class="pm-page-head">
-      <div class="pm-wrap">
-        <p class="pm-eyebrow">Staff</p>
-        <h1 class="pm-page-title">회원·후기 확인</h1>
-        <p class="pm-page-lead">병원 확인용 화면입니다.</p>
-      </div>
-    </section>
-    <section class="pm-section">
-      <div class="pm-wrap">
-        <form class="pm-form" id="adminForm">
-          <label>확인 번호<input name="key" type="password" autocomplete="off" required></label>
-          <button class="pm-btn pm-btn--navy" type="submit">확인</button>
-          <p class="pm-form-msg" id="adminMsg" role="status"></p>
-        </form>
-        <div id="adminBody" hidden>
-          <h2>가입 회원</h2>
-          <div id="memberList"></div>
-          <h2>후기</h2>
-          <div id="adminReviews"></div>
-        </div>
-      </div>
-    </section>
-  </main>
-  <script>
-    const API = "https://teunteun-board.siastreet.workers.dev";
-    const form = document.getElementById("adminForm");
-    const msg = document.getElementById("adminMsg");
-    const body = document.getElementById("adminBody");
-    function esc(value) {
-      return String(value || "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
-    }
-    async function load(key) {
-      const res = await fetch(API + "/admin", { headers: { Authorization: "Bearer " + key } });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "확인할 수 없습니다.");
-      sessionStorage.setItem("tt_board_admin", key);
-      body.hidden = false;
-      document.getElementById("memberList").innerHTML = (data.members || []).map((item) =>
-        '<article class="pm-review"><p><b>' + esc(item.name) + '</b> · ' + esc(item.phone) + '</p><p>' + esc(item.address) + '</p><p>' + esc((item.created || "").slice(0, 10)) + "</p></article>"
-      ).join("") || '<p class="pm-empty">가입한 회원이 없습니다.</p>';
-      document.getElementById("adminReviews").innerHTML = (data.reviews || []).map((item) =>
-        '<article class="pm-review"><p><b>' + esc(item.name) + '</b> · ' + esc(item.phone) + ' · ' + item.stars + '점' + (item.hidden ? " · 숨김" : "") + '</p><p>' + esc(item.text) + '</p><button type="button" data-id="' + esc(item.id) + '" data-hidden="' + (item.hidden ? "0" : "1") + '">' + (item.hidden ? "다시 보이기" : "숨기기") + "</button></article>"
-      ).join("") || '<p class="pm-empty">등록된 후기가 없습니다.</p>';
-    }
-    form.addEventListener("submit", async (event) => {
-      event.preventDefault();
-      msg.textContent = "";
-      try { await load(new FormData(form).get("key")); }
-      catch (err) { msg.textContent = err.message; }
-    });
-    document.getElementById("adminReviews").addEventListener("click", async (event) => {
-      const button = event.target.closest("button[data-id]");
-      if (!button) return;
-      const key = sessionStorage.getItem("tt_board_admin") || "";
-      const res = await fetch(API + "/admin/hide", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: "Bearer " + key },
-        body: JSON.stringify({ id: button.dataset.id, hidden: button.dataset.hidden === "1" }),
-      });
-      if (res.ok) load(key);
-    });
-    const saved = sessionStorage.getItem("tt_board_admin");
-    if (saved) load(saved).catch(() => sessionStorage.removeItem("tt_board_admin"));
-  </script>
+<body>
+  <p><a href="admin.html">관리자</a></p>
 </body>
 </html>

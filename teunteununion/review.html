@@ -8,7 +8,7 @@
   <meta name="description" content="튼튼연합의원 회원가입과 진료후기. 이름, 연락처, 주소를 남기고 후기를 작성할 수 있습니다.">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css">
   <link rel="stylesheet" href="styles.css?v=55">
-  <link rel="stylesheet" href="home.css?v=13">
+  <link rel="stylesheet" href="home.css?v=14">
 </head>
 <body class="home">
 
@@ -57,11 +57,11 @@
             <p class="pm-form-msg" id="signupMsg" role="status"></p>
           </form>
 
-          <form class="pm-form" id="loginForm">
+          <form class="pm-form" id="loginForm" autocomplete="off">
             <h2>로그인</h2>
             <p class="pm-form-lead">가입한 연락처와 비밀번호를 입력해 주세요.</p>
-            <label>연락처<input name="phone" type="tel" inputmode="tel" autocomplete="tel" required></label>
-            <label>비밀번호<input name="password" type="password" autocomplete="current-password" required></label>
+            <label>연락처<input name="login_phone" type="tel" inputmode="tel" autocomplete="off" readonly required></label>
+            <label>비밀번호<input name="login_password" type="password" autocomplete="new-password" readonly required></label>
             <button class="pm-btn pm-btn--navy" type="submit">로그인</button>
             <p class="pm-form-msg" id="loginMsg" role="status"></p>
           </form>
@@ -88,6 +88,7 @@
           <h2>등록된 후기</h2>
           <p class="pm-form-lead">진료 결과는 개인마다 다르며, 치료 전 원장 상담이 필요합니다.</p>
           <div id="reviewList"><p class="pm-empty">후기를 불러오는 중입니다.</p></div>
+          <p class="pm-admin-link"><a href="admin.html">관리자</a></p>
         </div>
       </div>
     </section>
@@ -103,6 +104,6 @@
   </footer>
   <div class="dock"><a href="tel:041-588-5575">전화</a><button type="button" data-consult>상담신청</button></div>
   <script src="site.js?v=56"></script>
-  <script src="review.js?v=1"></script>
+  <script src="review.js?v=2"></script>
 </body>
 </html>

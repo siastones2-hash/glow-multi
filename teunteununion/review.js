@@ -89,7 +89,7 @@
     try {
       const data = await api("/login", {
         method: "POST",
-        body: JSON.stringify({ phone: form.get("phone"), password: form.get("password") }),
+        body: JSON.stringify({ phone: form.get("login_phone"), password: form.get("login_password") }),
       });
       localStorage.setItem("tt_member", data.token);
       loginForm.reset();
@@ -116,7 +116,25 @@
     }
   });
 
-  document.getElementById("logoutBtn").addEventListener("click", showGuest);
+  document.getElementById("logoutBtn").addEventListener("click", () => {
+    showGuest();
+    clearLogin();
+  });
+
+  function clearLogin() {
+    if (loginForm.contains(document.activeElement)) return;
+    loginForm.reset();
+    loginForm.querySelectorAll("input").forEach((input) => {
+      input.value = "";
+      input.setAttribute("readonly", "readonly");
+    });
+  }
+  loginForm.querySelectorAll("input").forEach((input) => {
+    input.addEventListener("focus", () => input.removeAttribute("readonly"));
+  });
+  clearLogin();
+  window.setTimeout(clearLogin, 80);
+  window.setTimeout(clearLogin, 400);
 
   if (token()) {
     api("/me").then((data) => showMember(data.name)).catch(showGuest);
