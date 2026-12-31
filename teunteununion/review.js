@@ -121,9 +121,9 @@
     clearLogin();
   });
 
+  let loginTouched = false;
   function clearLogin() {
-    if (loginForm.contains(document.activeElement)) return;
-    loginForm.reset();
+    if (loginTouched) return;
     loginForm.querySelectorAll("input").forEach((input) => {
       input.value = "";
       input.setAttribute("readonly", "readonly");
@@ -131,10 +131,16 @@
   }
   loginForm.querySelectorAll("input").forEach((input) => {
     input.addEventListener("focus", () => input.removeAttribute("readonly"));
+    input.addEventListener("keydown", () => { loginTouched = true; });
   });
   clearLogin();
-  window.setTimeout(clearLogin, 80);
-  window.setTimeout(clearLogin, 400);
+  window.addEventListener("pageshow", clearLogin);
+  let clears = 0;
+  const clearer = window.setInterval(() => {
+    clearLogin();
+    clears += 1;
+    if (clears >= 16 || loginTouched) window.clearInterval(clearer);
+  }, 150);
 
   if (token()) {
     api("/me").then((data) => showMember(data.name)).catch(showGuest);
