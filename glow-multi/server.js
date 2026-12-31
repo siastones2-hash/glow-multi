@@ -278,6 +278,7 @@ async function initDB() {
   try { await query(`ALTER TABLE services ADD COLUMN IF NOT EXISTS replace_service_id TEXT DEFAULT NULL`); } catch(e) {}
   try { await query(`ALTER TABLE services ADD COLUMN IF NOT EXISTS inactive_at TIMESTAMP`); } catch(e) {}
   try { await query(`ALTER TABLE services ADD COLUMN IF NOT EXISTS provider TEXT DEFAULT 'peakerr'`); } catch(e) {}
+  try { await query(`ALTER TABLE services ADD COLUMN IF NOT EXISTS ignitris_hq_margin REAL`); } catch(e) {}
   try { await query(`ALTER TABLE orders ADD COLUMN IF NOT EXISTS target_count INTEGER DEFAULT 0`); } catch(e) {}
   try { await query(`ALTER TABLE orders ADD COLUMN IF NOT EXISTS refill_count INTEGER DEFAULT 0`); } catch(e) {}
   try { await query(`ALTER TABLE orders ADD COLUMN IF NOT EXISTS refill_last_at TIMESTAMP`); } catch(e) {}
@@ -332,6 +333,15 @@ async function initDB() {
   for (const [k, v] of Object.entries(defaults)) {
     await query(`INSERT INTO global_settings(key,value) VALUES($1,$2) ON CONFLICT(key) DO NOTHING`, [k, v]);
   }
+  // 기존 이그니트리스 상품은 10%, 이후 새로 올라오는 상품은 20%.
+  try {
+    const feeReady = await query(`SELECT value FROM global_settings WHERE key='ignitris_new_product_fee_v1'`);
+    if (!feeReady.rows[0]) {
+      await query(`UPDATE services SET ignitris_hq_margin=10 WHERE ignitris_hq_margin IS NULL`);
+      await query(`INSERT INTO global_settings(key,value) VALUES('ignitris_new_product_fee_v1','1') ON CONFLICT(key) DO NOTHING`);
+    }
+    await query(`ALTER TABLE services ALTER COLUMN ignitris_hq_margin SET DEFAULT 20`);
+  } catch (e) { console.log('이그니트리스 상품 수수료 준비:', e.message); }
 
   // 기본 사이트 (계좌번호 포함)
   const BANK_INFO = '우리은행 1002-160-164625 (예금주: 조인호)';
@@ -2630,13 +2640,15 @@ function kstYmd(d = new Date()) {
   }).format(d);
 }
 
-/** 이그니트리스 본사 수익률. 2026-12-29까지 8%, 2026-12-30부터 10%. */
-function ignitrisHqMarginPct() {
+/** 이그니트리스 본사 수익률. 기존 상품 10%, 새로 올라온 상품은 상품별 20%. */
+function ignitrisHqMarginPct(svc) {
+  const n = parseFloat(svc && svc.ignitris_hq_margin);
+  if (Number.isFinite(n) && n >= 0) return n;
   return kstYmd() >= '2026-12-30' ? 10 : 8;
 }
 
-function ignitrisHqMult() {
-  return 1 + ignitrisHqMarginPct() / 100;
+function ignitrisHqMult(svc) {
+  return 1 + ignitrisHqMarginPct(svc) / 100;
 }
 
 async function syncIgnitrisHqMargin(site) {
@@ -2682,8 +2694,8 @@ function pricingCostRate(svc, site) {
   return parseFloat(svc?.rate) || 0;
 }
 
-function partnerHqMultiplier(site, superMg, globalSiteMg) {
-  if (isIgnitrisSite(site)) return ignitrisHqMult();
+function partnerHqMultiplier(site, superMg, globalSiteMg, svc) {
+  if (isIgnitrisSite(site)) return ignitrisHqMult(svc);
   return (1 + Number(superMg || 0) / 100) * (1 + Number(globalSiteMg || 0) / 100);
 }
 
@@ -2710,12 +2722,12 @@ function computeOrderAmounts(svc, qtyNum, site, margins) {
   } else if (isIgnitrisSite(site)) {
     // 회원 결제액 = 원가 × 본사 수익률 × 회원 수익률. 사이트 크레딧은 본사 수익률까지만 차감한다.
     const costKrw = costRate / 1000 * qtyNum * ex;
-    const hqKrw = costKrw > 0 ? Math.max(1, Math.round(costKrw * ignitrisHqMult())) : 0;
+    const hqKrw = costKrw > 0 ? Math.max(1, Math.round(costKrw * ignitrisHqMult(svc))) : 0;
     const payKrw = hqKrw > 0 ? Math.max(1, Math.round(hqKrw * (1 + Number(siteMg || 0) / 100))) : 0;
     charge = payKrw;
     apiCost = ex > 0 ? hqKrw / ex : 0;
   } else {
-    const glowPricePer1000 = costRate * partnerHqMultiplier(site, superMg, globalSiteMg);
+    const glowPricePer1000 = costRate * partnerHqMultiplier(site, superMg, globalSiteMg, svc);
     const sellPer1000 = glowPricePer1000 * ex * (1 + siteMg / 100);
     const sellPerUnit = Math.max(Math.round(sellPer1000 / 1000), 1);
     charge = sellPerUnit * qtyNum;
@@ -9800,10 +9812,10 @@ app.get('/api/services', async (req, res) => {
       const supplyPer1000 = origPer1000 * (1 + superMg / 100); // 공급가 (원가 + 슈퍼마진)
       
       // GLOW 판매가 = 공급가 × (1 + 글로벌 사이트마진) - 지인에게는 이게 "원가"
-      // 이그니트리스는 본사 수익을 원가의 8%(내일부터 10%)만 붙인다.
+      // 이그니트리스 본사 수익은 기존 상품 10%, 새 상품 20%.
       const glowPricePer1000 = isDefaultSite
         ? supplyPer1000 * (1 + globalSiteMg / 100)
-        : origPer1000 * partnerHqMultiplier(site, superMg, globalSiteMg);
+        : origPer1000 * partnerHqMultiplier(site, superMg, globalSiteMg, s);
       
       let sellPer1000;
       let baseCostPer1000; // 지인 입장의 "원가"
@@ -10945,7 +10957,7 @@ app.get('/api/admin/site-services', requireAdmin, async (req, res) => {
     
     // 판매중(사이트 ON) 상품만 — 미판매·미작동은 목록에서 제외
     const r = await query(`
-      SELECT s.id, s.name, s.pl, s.rate, s.min, s.max, s.api_id, s.provider, s.active as global_active,
+      SELECT s.id, s.name, s.pl, s.rate, s.min, s.max, s.api_id, s.provider, s.ignitris_hq_margin, s.active as global_active,
         ss.active as site_active
       FROM services s
       INNER JOIN site_services ss ON s.id = ss.service_id AND ss.site_id = $1 AND ss.active = 1
@@ -10956,7 +10968,7 @@ app.get('/api/admin/site-services', requireAdmin, async (req, res) => {
     // 🔒 지인 보호: Peakerr 원가(rate) 숨기고 GLOW 판매가를 "원가"로 노출
     const hiddenServices = r.rows.map(s => {
       // GLOW 판매가 = 원가 × 슈퍼마진 × 글로벌사이트마진 (= 지인 입장의 "원가")
-      const glowPricePer1000 = pricingCostRate(s, site) * ex * partnerHqMultiplier(site, superMg, globalSiteMg);
+      const glowPricePer1000 = pricingCostRate(s, site) * ex * partnerHqMultiplier(site, superMg, globalSiteMg, s);
       const sellPer1000 = glowPricePer1000 * (1 + siteMg / 100);
       const baseCostPer1K = Math.max(Math.round(glowPricePer1000), 1);
       const sellPricePer1K = Math.max(Math.round(sellPer1000), 1);
@@ -11108,12 +11120,12 @@ app.get('/api/admin/settings', requireAdmin, async (req, res) => {
         const globalSiteMgStr = await getGlobalSetting('global_site_margin');
         const globalSiteMg = parseFloat(globalSiteMgStr || '50');
         await ensureIgnitrisCostCatalogs(site);
-        const svcs = await query(`SELECT id, name, rate, pl, api_id, provider FROM services WHERE active=1 ORDER BY rate ASC LIMIT 5`);
+        const svcs = await query(`SELECT id, name, rate, pl, api_id, provider, ignitris_hq_margin FROM services WHERE active=1 ORDER BY rate ASC LIMIT 5`);
         supplyExamples = svcs.rows.map(s => ({
           name: s.name,
           pl: s.pl,
           // 🔒 지인에게 노출되는 "원가" = GLOW 판매가 (진짜 원가 + 슈퍼마진 + 글로벌 사이트마진)
-          supplyPer1000: Math.round(pricingCostRate(s, site) * ex * partnerHqMultiplier(site, superMg, globalSiteMg)),
+          supplyPer1000: Math.round(pricingCostRate(s, site) * ex * partnerHqMultiplier(site, superMg, globalSiteMg, s)),
         }));
       } catch(e) {}
     }
