@@ -3400,6 +3400,7 @@ async function reactivateCuratedSeedServices() {
   for (const row of r.rows) {
     if (unreliable.has(row.id)) continue;
     if (PERMANENTLY_DISABLED_SEEDS.has(row.id)) continue;
+    if (/^(jap|jyv|iyv|ipv)\d/i.test(String(row.id || ''))) continue;
     const prov = serviceProvider(row);
     const catalog = catalogCacheFor(prov);
     if (catalog.size === 0 || !catalog.has(String(row.api_id))) continue;
@@ -3762,7 +3763,7 @@ async function resolveOrderService(sid) {
   // 영구 중단·한 번도 완료되지 않은 상품은 공급 목록에 있어도 다시 켜지 않음
   if (PERMANENTLY_DISABLED_SEEDS.has(row.id)) return null;
   if ((await getUnreliableServiceIds()).has(row.id)) return null;
-  if (isCuratedServiceId(row.id) && row.api_id) {
+  if (isCuratedServiceId(row.id) && row.api_id && !/^(jap|jyv|iyv|ipv)\d/i.test(String(row.id || ''))) {
     const prov = serviceProvider(row);
     if (prov === 'smmkings') {
       await ensureSmmkingsCatalogLoaded().catch(() => null);
@@ -8870,6 +8871,8 @@ async function runDailyCatalogUpdate(opts = {}) {
     const pin = await importKoreanAndPinterestServices({ notify: false }).catch(e => ({ error: e.message, count: 0, added: [] }));
     const vn = await importVietnamInstagramTiktokServices({ notify: false, maxPerPlatform: 2 }).catch(e => ({ error: e.message, count: 0, added: [] }));
     await ensureIgnitrisYoutubeViews().catch(e => console.log('이그니트리스 유튜브 조회수:', e.message));
+    await hideUnsellableJapListings().catch(e => console.log('JAP 정리:', e.message));
+    await capJapGeneralServices(16).catch(e => console.log('JAP 상한:', e.message));
 
     const pruned = await pruneServiceCatalog({ maxPerPlatform: 28, notify: false }).catch(e => ({ error: e.message, total: 0 }));
     await deactivateUnreliableServices().catch(() => null);
