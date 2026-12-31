@@ -449,8 +449,8 @@ async function initDB() {
     await query(`INSERT INTO sites(id,domain,name,logo,primary_color,accent_color,bank,margin,exrate,credit,super_margin)
       VALUES('ignitris','ignitris.co.kr','이그니트리스','💕','#7209B7','#B5179E','',40,1500,0,100)`);
   } else {
-    // 이그니트리스는 재판매가 아니라 직접 사용. 2026-12-30부터 원가+10%.
-    await query(`UPDATE sites SET super_margin=$1, margin=0 WHERE domain='ignitris.co.kr'`, [ignitrisHqMarginPct()]);
+    // 이그니트리스 본사 수익률만 맞춘다. 회원 판매 수익률(margin)은 관리자가 정한다.
+    await query(`UPDATE sites SET super_margin=$1 WHERE domain='ignitris.co.kr'`, [ignitrisHqMarginPct()]);
   }
 
   // 슈퍼어드민
@@ -2620,8 +2620,6 @@ async function attachLiveOrderCounts(orders) {
 
 /** 회원 개별 마진 → 없으면 사이트 기본 마진 */
 function resolveSiteMargin(site, user) {
-  // 이그니트리스는 직접 사용 사이트라 추가 판매마진을 붙이지 않는다.
-  if (site && (String(site.id || '') === 'ignitris' || String(site.domain || '') === 'ignitris.co.kr')) return 0;
   if (user && user.margin != null && user.margin >= 0) return user.margin;
   return site ? (site.margin != null ? site.margin : 0) : 0;
 }
@@ -2644,10 +2642,9 @@ function ignitrisHqMult() {
 async function syncIgnitrisHqMargin(site) {
   if (!isIgnitrisSite(site)) return ignitrisHqMarginPct();
   const pct = ignitrisHqMarginPct();
-  if (Number(site.super_margin) !== pct || Number(site.margin) !== 0) {
-    await query(`UPDATE sites SET super_margin=$1, margin=0 WHERE id=$2`, [pct, site.id]);
+  if (Number(site.super_margin) !== pct) {
+    await query(`UPDATE sites SET super_margin=$1 WHERE id=$2`, [pct, site.id]);
     site.super_margin = pct;
-    site.margin = 0;
   }
   return pct;
 }
@@ -2711,11 +2708,12 @@ function computeOrderAmounts(svc, qtyNum, site, margins) {
     charge = sellPerUnit * qtyNum;
     apiCost = costRate / 1000 * qtyNum * (1 + superMg / 100);
   } else if (isIgnitrisSite(site)) {
-    // 원가 100원이면 오늘은 108원, 내일부터 110원. 합계에서 계산해 반올림 손실을 막는다.
+    // 회원 결제액 = 원가 × 본사 수익률 × 회원 수익률. 사이트 크레딧은 본사 수익률까지만 차감한다.
     const costKrw = costRate / 1000 * qtyNum * ex;
-    const payKrw = costKrw > 0 ? Math.max(1, Math.round(costKrw * ignitrisHqMult())) : 0;
+    const hqKrw = costKrw > 0 ? Math.max(1, Math.round(costKrw * ignitrisHqMult())) : 0;
+    const payKrw = hqKrw > 0 ? Math.max(1, Math.round(hqKrw * (1 + Number(siteMg || 0) / 100))) : 0;
     charge = payKrw;
-    apiCost = ex > 0 ? payKrw / ex : 0;
+    apiCost = ex > 0 ? hqKrw / ex : 0;
   } else {
     const glowPricePer1000 = costRate * partnerHqMultiplier(site, superMg, globalSiteMg);
     const sellPer1000 = glowPricePer1000 * ex * (1 + siteMg / 100);
