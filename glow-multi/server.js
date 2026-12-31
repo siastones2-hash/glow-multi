@@ -3882,7 +3882,7 @@ async function reconcileOrphanPeakerrOrders() {
         const userR = await query(`SELECT * FROM users WHERE id=$1`, [o.uid]);
         if (siteR.rows[0] && svcR.rows[0] && userR.rows[0]) {
           await ensureIgnitrisCostCatalogs(siteR.rows[0]);
-          const margins = await getSiteMargins(siteR.rows[0]);
+          const margins = await getSiteMargins(siteR.rows[0], userR.rows[0]);
           const adminCredit = o.site_id !== 'default' && ['admin', 'partner'].includes(userR.rows[0].role);
           const { charge, apiCost, orderCostKrw } = computeOrderAmounts(svcR.rows[0], o.qty, siteR.rows[0], margins);
           if (!adminCredit && (o.charge || 0) === 0 && charge > 0) {
