@@ -125,14 +125,18 @@
   function clearLogin() {
     if (loginTouched) return;
     loginForm.querySelectorAll("input").forEach((input) => {
+      if (document.activeElement === input) return;
       input.value = "";
       input.setAttribute("readonly", "readonly");
     });
   }
   loginForm.querySelectorAll("input").forEach((input) => {
-    input.addEventListener("focus", () => input.removeAttribute("readonly"));
+    input.addEventListener("focus", () => {
+      input.removeAttribute("readonly");
+      if (!loginTouched) input.value = "";
+    });
     input.addEventListener("keydown", () => { loginTouched = true; });
-    input.addEventListener("input", () => { if (!loginTouched) clearLogin(); });
+    input.addEventListener("input", () => { if (!loginTouched) input.value = ""; });
   });
   clearLogin();
   window.addEventListener("pageshow", clearLogin);
