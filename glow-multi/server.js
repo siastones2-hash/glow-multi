@@ -9313,8 +9313,18 @@ app.post('/api/register', async (req, res) => {
     // 전화번호 (선택 입력)
     const phone = (req.body.phone || '').trim();
     
-    const exists = await query(`SELECT id FROM users WHERE site_id=$1 AND email=$2`, [req.siteId, email]);
-    if (exists.rows.length > 0) return res.json({ error: '이미 사용 중인 이메일입니다' });
+    const exists = await query(`SELECT id, status FROM users WHERE site_id=$1 AND LOWER(email)=LOWER($2)`, [req.siteId, email]);
+    if (exists.rows.length > 0) {
+      const prev = exists.rows[0];
+      if (String(prev.status || '') !== 'deleted') {
+        return res.json({ error: '이미 사용 중인 이메일입니다' });
+      }
+      // 탈퇴 계정은 주문 기록을 남기고, 같은 이메일로 다시 가입할 수 있게 비운다
+      await query(
+        `UPDATE users SET email=$1, phone=NULL WHERE id=$2 AND status='deleted'`,
+        [`deleted.${prev.id}.${Date.now()}@invalid.local`, prev.id]
+      );
+    }
     const hash = bcrypt.hashSync(pw, 10);
     const id = 'u' + Date.now();
     // 레퍼럴 코드 생성 (6자리 랜덤)
