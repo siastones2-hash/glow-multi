@@ -341,6 +341,15 @@ async function initDB() {
       await query(`INSERT INTO global_settings(key,value) VALUES('ignitris_new_product_fee_v1','1') ON CONFLICT(key) DO NOTHING`);
     }
     await query(`ALTER TABLE services ALTER COLUMN ignitris_hq_margin SET DEFAULT 20`);
+    // 이그니트리스에서 아직 주문되지 않은 상품은 20%. 이미 주문된 상품은 기존 수수료를 유지한다.
+    await query(`
+      UPDATE services SET ignitris_hq_margin=20
+      WHERE COALESCE(ignitris_hq_margin, 10) < 20
+        AND id NOT IN (
+          SELECT DISTINCT sid FROM orders
+          WHERE site_id='ignitris' AND sid IS NOT NULL AND TRIM(sid) <> ''
+        )
+    `);
   } catch (e) { console.log('이그니트리스 상품 수수료 준비:', e.message); }
 
   // 기본 사이트 (계좌번호 포함)
@@ -2640,7 +2649,7 @@ function kstYmd(d = new Date()) {
   }).format(d);
 }
 
-/** 이그니트리스 본사 수익률. 기존 상품 10%, 새로 올라온 상품은 상품별 20%. */
+/** 이그니트리스 본사 수익률. 주문된 기존 상품 10%, 미사용·새 상품 20%. */
 function ignitrisHqMarginPct(svc) {
   const n = parseFloat(svc && svc.ignitris_hq_margin);
   if (Number.isFinite(n) && n >= 0) return n;
