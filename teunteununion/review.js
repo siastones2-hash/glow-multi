@@ -132,15 +132,14 @@
   loginForm.querySelectorAll("input").forEach((input) => {
     input.addEventListener("focus", () => input.removeAttribute("readonly"));
     input.addEventListener("keydown", () => { loginTouched = true; });
+    input.addEventListener("input", () => { if (!loginTouched) clearLogin(); });
   });
   clearLogin();
   window.addEventListener("pageshow", clearLogin);
-  let clears = 0;
   const clearer = window.setInterval(() => {
-    clearLogin();
-    clears += 1;
-    if (clears >= 16 || loginTouched) window.clearInterval(clearer);
-  }, 150);
+    if (loginTouched) window.clearInterval(clearer);
+    else clearLogin();
+  }, 200);
 
   if (token()) {
     api("/me").then((data) => showMember(data.name)).catch(showGuest);
