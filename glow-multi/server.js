@@ -3166,6 +3166,11 @@ const DISABLED_SEED_META = {
   pig12: { note: '보장이 더 긴 같은 종류 상품으로 바꿨습니다.', replaceId: 'pdu29616' },
   pig15: { note: '최근 주문이 자주 실패해 보장이 더 긴 같은 종류 상품으로 바꿨습니다.', replaceId: 'pdu31243' },
   pkr4: { note: '보장이 있는 같은 종류 상품으로 바꿨습니다.', replaceId: 'pkr3' },
+  pkr5: {
+    note: '한국 좋아요 주문이 두 달 넘게 거의 진행되지 않아 판매를 중단했습니다.',
+    replaceId: 'pkr3',
+    replaceHint: 'Instagram 좋아요 — 한국 (365일 보상)'
+  },
   ptt10: { note: '보장이 더 긴 같은 종류 상품으로 바꿨습니다.', replaceId: 'ptt14' },
   ptt7: { note: '보장이 더 긴 같은 종류 상품으로 바꿨습니다.', replaceId: 'pdu31268' },
   ptt4: { note: '보장이 더 긴 같은 종류 상품으로 바꿨습니다.', replaceId: 'ptt16' },
@@ -3247,9 +3252,33 @@ async function getUnreliableServiceDetails() {
          WHERE status IN ('cancelled','canceled','failed','refunded') AND starts_count = 0
        ) = 2
   `);
+  const stuck = await query(`
+    SELECT sid,
+      COUNT(*)::int AS total,
+      0::int AS cancelled,
+      0::int AS failed,
+      'stuck'::text AS kind
+    FROM orders
+    WHERE status='processing'
+      AND COALESCE(fault,'') <> 'customer'
+      AND COALESCE(paid,0)=1
+      AND created < NOW() - INTERVAL '7 days'
+      AND COALESCE(qty,0) > 0
+      AND COALESCE(remains, qty) >= (qty * 0.9)
+    GROUP BY sid
+    HAVING COUNT(*) >= 2
+       AND sid NOT IN (
+         SELECT sid FROM orders
+         WHERE status='completed'
+           AND created > NOW() - INTERVAL '60 days'
+       )
+  `);
   const map = new Map();
   for (const row of never.rows) map.set(row.sid, row);
   for (const row of stalled.rows) {
+    if (!map.has(row.sid)) map.set(row.sid, row);
+  }
+  for (const row of stuck.rows) {
     if (!map.has(row.sid)) map.set(row.sid, row);
   }
   return [...map.values()];
@@ -3401,7 +3430,9 @@ async function deactivateUnreliableServices(opts = {}) {
   for (const row of details) {
     const parts = row.kind === 'stalled'
       ? ['최근 주문 2건이 시작되지 않고 취소·환불됨']
-      : [`주문 ${row.total}건 모두 완료되지 않음`];
+      : row.kind === 'stuck'
+        ? [`주문 ${row.total}건이 7일 넘게 거의 진행되지 않음`]
+        : [`주문 ${row.total}건 모두 완료되지 않음`];
     if (row.cancelled > 0) parts.push(`취소 ${row.cancelled}건`);
     if (row.failed > 0) parts.push(`실패·환불 ${row.failed}건`);
     parts.push('자동 판매 중단');
@@ -3973,10 +4004,44 @@ async function refundStuckOrdersWithoutApiId() {
   } catch (e) { console.log('미전송 주문 환불:', e.message); return 0; }
 }
 
+function supplierRefundConfirmed(statusData) {
+  const pst = String(statusData?.status || '').toLowerCase();
+  return ['canceled', 'cancelled', 'partial', 'error', 'failed'].includes(pst);
+}
+
+async function refundOnlyAfterSupplierConfirm(order, opts = {}) {
+  const prov = orderProvider(order);
+  const apiKey = await getPanelApiKey(prov);
+  if (!apiKey || !order.api_order_id) return { ok: false, reason: '공급 확인 불가' };
+  let st = await fetchPanelOrderStatus(prov, apiKey, order.api_order_id).catch(() => null);
+  if (!st || st.error) return { ok: false, reason: '공급 상태 확인 실패' };
+  const rem = parseInt(st.remains ?? st.remains_count ?? order.remains ?? order.qty, 10);
+  const pst = String(st.status || '').toLowerCase();
+  const qty = parseInt(order.qty || 0, 10) || 0;
+  const deliveredEnough = Number.isFinite(rem) && qty > 0 && rem < qty * 0.9;
+  if (pst === 'completed' || deliveredEnough) {
+    await autoRefundOrder(order, st, { notifyTg: false }).catch(() => null);
+    return { ok: true, synced: true };
+  }
+  const fault = customerOrderFault(order, st) || linkIsCustomerFault(order);
+  if (fault) {
+    await closeCustomerFaultOrder(order, fault, st);
+    return { ok: true, customerFault: fault };
+  }
+  if (['pending', 'in progress', 'processing', 'awaiting'].includes(pst)) {
+    await submitPanelCancel(prov, apiKey, order.api_order_id).catch(() => null);
+    st = await pollPanelStatus(prov, apiKey, order.api_order_id, 8, 1500);
+  }
+  if (!st || st.error || !supplierRefundConfirmed(st)) {
+    return { ok: false, reason: '공급 취소 미확인' };
+  }
+  const result = await autoRefundOrder(order, st, { notifyTg: opts.notifyTg !== false });
+  return { ok: true, refunded: (result?.refundPercent || 0) > 0, result };
+}
+
 /**
- * Peakerr에 접수됐지만 장시간 시작숫자 0·잔여=주문수량인 주문
- * → 공급 미작업으로 보고 자동 환불 + 해당 상품 누적 시 판매 중단
- * (없는 SKU가 아니라 "받아놓고 안 돌리는" 불량 공급 대응)
+ * 장시간 시작숫자 0·잔여=주문수량인 주문
+ * → 공급 취소를 요청하고, 공급이 취소·환불을 확인한 뒤에만 환불
  */
 async function refundZeroProgressStuckOrders(opts = {}) {
   const hours = opts.hours ?? 12;
@@ -3989,63 +4054,109 @@ async function refundZeroProgressStuckOrders(opts = {}) {
         AND COALESCE(starts_count,0)=0
         AND COALESCE(remains, qty)=qty
         AND created < NOW() - ($1 || ' hours')::interval
-        AND created > NOW() - INTERVAL '14 days'
+        AND created > NOW() - INTERVAL '180 days'
       ORDER BY created ASC
       LIMIT 20
     `, [String(hours)]);
     let refunded = 0;
     const hitSids = new Set();
     for (const o of r.rows) {
-      // 공급사 최신 상태 재확인 — 이미 돌기 시작했으면 스킵
-      const prov = orderProvider(o);
-      const apiKey = await getPanelApiKey(prov);
-      if (apiKey) {
-        const st = await fetchPanelOrderStatus(prov, apiKey, o.api_order_id).catch(() => null);
-        if (st && !st.error) {
-          const sc = parsePeakerrStartCount(st);
-          const rem = parseInt(st.remains ?? st.remains_count ?? o.remains ?? o.qty, 10);
-          const pst = String(st.status || '').toLowerCase();
-          if (sc > 0 || (Number.isFinite(rem) && rem < o.qty) || pst === 'completed') {
-            await autoRefundOrder(o, st, { notifyTg: false }).catch(() => null);
-            continue;
-          }
-          if (['pending', 'in progress', 'processing', 'awaiting'].includes(pst)) {
-            await submitPanelCancel(prov, apiKey, o.api_order_id).catch(() => null);
-          }
-          const fault = customerOrderFault(o, st);
-          if (fault) {
-            await closeCustomerFaultOrder(o, fault, st);
-            continue;
-          }
-        }
+      const settled = await refundOnlyAfterSupplierConfirm(o, { notifyTg: true });
+      if (settled?.refunded) {
+        refunded++;
+        if (o.sid) hitSids.add(o.sid);
       }
-      const linkFault = linkIsCustomerFault(o);
-      if (linkFault) {
-        await closeCustomerFaultOrder(o, linkFault, null);
-        continue;
-      }
-      const fin = await restoreRefundFinancials(o, 100, {
-        reason: `미진행(시작0) 자동 환불 ${hours}h+ - ${o.id}`,
-        adminId: 'system'
-      });
-      if (fin.alreadyRefunded) continue;
-      await query(`UPDATE orders SET status='refunded', cost=$1 WHERE id=$2`, [fin.newCost, o.id]);
-      await logActivity(o.site_id, 'system', '자동환불', '미진행 주문 환불', 'order', o.id,
-        `시작0 · ${hours}시간+ · 크레딧 $${(fin.creditRefund || 0).toFixed(4)}`);
-      await tgOrderNotify('💸 <b>미진행 자동 환불</b>', o, {
-        actorId: 'system',
-        extra: `⏱ ${hours}시간 이상 작업 시작 없음\n💰 크레딧 $${(fin.creditRefund || 0).toFixed(4)} 복구`
-      }).catch(() => null);
-      refunded++;
-      if (o.sid) hitSids.add(o.sid);
     }
     if (hitSids.size) await deactivateUnreliableServices().catch(() => null);
-    if (refunded > 0) console.log(`💸 미진행(시작0) 주문 ${refunded}건 자동 환불`);
+    if (refunded > 0) console.log(`💸 미진행(시작0) 주문 ${refunded}건 공급 확인 후 환불`);
     return refunded;
   } catch (e) {
     console.log('미진행 주문 환불:', e.message);
     return 0;
   }
+}
+
+/** 오래 거의 진행되지 않은 주문 — 공급 취소 확인 후에만 환불 */
+async function settleLongStuckUndeliveredOrders(opts = {}) {
+  const hours = opts.hours ?? 48;
+  try {
+    const r = await query(`
+      SELECT * FROM orders
+      WHERE status='processing'
+        AND api_order_id IS NOT NULL AND TRIM(api_order_id) <> ''
+        AND COALESCE(paid,0)=1
+        AND COALESCE(qty,0) > 0
+        AND COALESCE(remains, qty) >= (qty * 0.9)
+        AND created < NOW() - ($1 || ' hours')::interval
+        AND created > NOW() - INTERVAL '180 days'
+      ORDER BY created ASC
+      LIMIT 25
+    `, [String(hours)]);
+    let refunded = 0;
+    const hitSids = new Set();
+    for (const o of r.rows) {
+      const settled = await refundOnlyAfterSupplierConfirm(o, { notifyTg: true });
+      if (settled?.refunded) {
+        refunded++;
+        if (o.sid) hitSids.add(o.sid);
+      }
+    }
+    if (hitSids.size) await deactivateUnreliableServices().catch(() => null);
+    if (refunded > 0) console.log(`💸 장기 미진행 주문 ${refunded}건 공급 확인 후 환불`);
+    return refunded;
+  } catch (e) {
+    console.log('장기 미진행 정리:', e.message);
+    return 0;
+  }
+}
+
+/** 같은 종류에서 작업되는 상품이 있으면, 오래 멈춘 상품은 판매 중단 */
+async function hideStuckServicesWhenWorkingAltExists() {
+  const stuckR = await query(`
+    SELECT sid, COUNT(*)::int AS n
+    FROM orders
+    WHERE status='processing'
+      AND COALESCE(fault,'') <> 'customer'
+      AND COALESCE(paid,0)=1
+      AND created < NOW() - INTERVAL '7 days'
+      AND COALESCE(qty,0) > 0
+      AND COALESCE(remains, qty) >= (qty * 0.9)
+    GROUP BY sid
+    HAVING COUNT(*) >= 2
+  `);
+  let n = 0;
+  const items = [];
+  for (const row of stuckR.rows) {
+    const svcR = await query(`SELECT * FROM services WHERE id=$1 AND active=1`, [row.sid]);
+    const svc = svcR.rows[0];
+    if (!svc) continue;
+    const recentDone = await query(`
+      SELECT 1 FROM orders
+      WHERE sid=$1 AND status='completed' AND created > NOW() - INTERVAL '60 days'
+      LIMIT 1
+    `, [svc.id]);
+    if (recentDone.rows.length) continue;
+    const bucket = serviceOrderBucket(svc);
+    const geo = serviceMarketGeoKey(svc);
+    const altR = await query(`SELECT * FROM services WHERE active=1 AND pl=$1 AND id<>$2`, [svc.pl, svc.id]);
+    const working = [];
+    for (const alt of altR.rows) {
+      if (bucket && bucket !== '서비스' && serviceOrderBucket(alt) !== bucket) continue;
+      if (!geoKeysCompatible(geo, serviceMarketGeoKey(alt))) continue;
+      const done = await query(`SELECT 1 FROM orders WHERE sid=$1 AND status='completed' LIMIT 1`, [alt.id]);
+      if (done.rows.length) working.push(alt);
+    }
+    working.sort((a, b) => parseFloat(a.rate) - parseFloat(b.rate) || scoreServiceRow(b) - scoreServiceRow(a));
+    const replaceId = working[0]?.id || null;
+    const note = replaceId
+      ? '주문이 오래 진행되지 않아, 같은 종류의 작업되는 상품으로 바꿨습니다.'
+      : '주문이 오래 진행되지 않아 판매를 중단했습니다.';
+    await hideServiceWithNote(svc.id, note, replaceId);
+    n++;
+    items.push({ id: svc.id, name: svc.name, pl: svc.pl, reason: '장기 미진행' });
+    console.log(`⚠️ 장기 미진행 상품 숨김: ${svc.id}`);
+  }
+  return { count: n, items };
 }
 
 async function submitPanelOrder(provider, apiKey, apiId, link, qty) {
@@ -7081,6 +7192,7 @@ async function runPreflightHealthCheck(opts = {}) {
     await cleanupUnpaidPendingOrders();
     await refundStuckOrdersWithoutApiId();
     await refundZeroProgressStuckOrders({ hours: 12 }).catch(e => console.log('미진행 환불:', e.message));
+    await settleLongStuckUndeliveredOrders({ hours: 48 }).catch(e => console.log('장기 미진행:', e.message));
     const repairedDelivered = await repairDeliveredButFailedOrders();
     await query(`UPDATE orders SET completed_at=created WHERE status='completed' AND completed_at IS NULL`).catch(() => null);
     console.log(`🛡️ 사전점검: orphan=${orphan} 결제확정=${confirmed} 시작숫자=${backfilled} 전달보정=${repairedDelivered}`);
@@ -7575,8 +7687,8 @@ async function syncActiveOrdersForUser(userId) {
 
 async function syncActiveOrdersForSite(siteId) {
   const r = siteId
-    ? await query(`SELECT * FROM orders WHERE site_id=$1 AND status IN ('pending','processing') AND created > NOW() - INTERVAL '30 days' ORDER BY created DESC LIMIT 40`, [siteId])
-    : await query(`SELECT * FROM orders WHERE status IN ('pending','processing') AND created > NOW() - INTERVAL '30 days' ORDER BY created DESC LIMIT 40`);
+    ? await query(`SELECT * FROM orders WHERE site_id=$1 AND status IN ('pending','processing') AND created > NOW() - INTERVAL '180 days' ORDER BY created DESC LIMIT 80`, [siteId])
+    : await query(`SELECT * FROM orders WHERE status IN ('pending','processing') AND created > NOW() - INTERVAL '180 days' ORDER BY created DESC LIMIT 80`);
   return syncOrdersWithPeakerr(r.rows);
 }
 
@@ -7587,6 +7699,7 @@ async function syncAllOrderStatuses() {
     await confirmAllPendingPayments();
     await refundStuckOrdersWithoutApiId();
     await refundZeroProgressStuckOrders({ hours: 12 }).catch(e => console.log('미진행 환불:', e.message));
+    await settleLongStuckUndeliveredOrders({ hours: 48 }).catch(e => console.log('장기 미진행:', e.message));
     await cleanupUnpaidPendingOrders();
     await backfillAllMissingStartCounts();
 
@@ -7595,9 +7708,9 @@ async function syncAllOrderStatuses() {
       WHERE api_order_id IS NOT NULL 
       AND api_order_id != ''
       AND status IN ('pending','processing')
-      AND created > NOW() - INTERVAL '30 days'
+      AND created > NOW() - INTERVAL '180 days'
       ORDER BY created DESC
-      LIMIT 100
+      LIMIT 150
     `);
     
     if (r.rows.length === 0) return;
@@ -7606,6 +7719,7 @@ async function syncAllOrderStatuses() {
     const { synced, cancelled, completed, errors } = await syncOrdersWithPeakerr(r.rows, null, { delayMs: 100 });
     await backfillAllMissingStartCounts();
     await refundZeroProgressStuckOrders({ hours: 12 }).catch(() => null);
+    await settleLongStuckUndeliveredOrders({ hours: 48 }).catch(() => null);
     console.log(`✅ 동기화 완료: 완료 ${completed}건, 취소·환불 ${cancelled}건, 오류 ${errors}건`);
     // 동기화 요약 TG 끔 — 개별 환불 알림만 유지
   } catch(e) { console.log('주문 동기화 실패:', e.message); }
@@ -7683,26 +7797,14 @@ async function syncPeakerrServices() {
         AND (api_order_id IS NULL OR api_order_id='')
       `);
       for (const o of stuckR.rows) {
-        const uR = await query(`SELECT * FROM users WHERE id=$1`, [o.uid]);
-        const u = uR.rows[0];
-        if (u) {
-          const before = u.balance || 0;
-          await query(`UPDATE users SET balance=balance+$1 WHERE id=$2`, [o.charge, o.uid]);
-          await logBalance(o.site_id, o.uid, u.name, o.charge, before, before + o.charge,
-            `미처리 주문 자동 환불 - ${o.sname}`, 'system');
-        }
-        // 지인 크레딧 복구
-        if (o.site_id && o.site_id !== 'default') {
-          const svcR = await query(`SELECT * FROM services WHERE id=$1`, [o.sid]);
-          if (svcR.rows[0]) {
-            const siteR = await query(`SELECT * FROM sites WHERE id=$1`, [o.site_id]);
-            await ensureIgnitrisCostCatalogs(siteR.rows[0]);
-            const margins = await getSiteMargins(siteR.rows[0]);
-            const { apiCost } = computeOrderAmounts(svcR.rows[0], o.qty, siteR.rows[0], margins);
-            await query(`UPDATE sites SET credit=credit+$1 WHERE id=$2`, [apiCost, o.site_id]);
-          }
-        }
-        await query(`UPDATE orders SET status='failed' WHERE id=$1`, [o.id]);
+        const recovered = await reconcileOrderMissingApiId(o);
+        if (recovered) continue;
+        const fin = await restoreRefundFinancials(o, 100, {
+          reason: `미처리 주문 자동 환불 - ${o.id}`,
+          adminId: 'system'
+        });
+        if (fin.alreadyRefunded) continue;
+        await query(`UPDATE orders SET status='failed', cost=$1 WHERE id=$2`, [fin.newCost, o.id]);
         stuckRefunded++;
       }
     } catch(e) { console.log('미처리 주문 환불 실패:', e.message); }
@@ -7765,6 +7867,11 @@ async function reconcileServiceCatalog(opts = {}) {
     const unreliableHide = await deactivateUnreliableServices();
     failHide = unreliableHide.count || 0;
     for (const row of unreliableHide.items || []) {
+      removedList.push(row);
+    }
+    const stuckHide = await hideStuckServicesWhenWorkingAltExists().catch(() => ({ count: 0, items: [] }));
+    failHide += stuckHide.count || 0;
+    for (const row of stuckHide.items || []) {
       removedList.push(row);
     }
 
@@ -8919,6 +9026,7 @@ async function runDailyCatalogUpdate(opts = {}) {
 
     const pruned = await pruneServiceCatalog({ maxPerPlatform: 28, notify: false }).catch(e => ({ error: e.message, total: 0 }));
     await deactivateUnreliableServices().catch(() => null);
+    await hideStuckServicesWhenWorkingAltExists().catch(() => null);
     const partners = await syncActiveCatalogToPartnerSites();
 
     const afterR = await query(`SELECT COUNT(*)::int AS c FROM services WHERE active=1`);
@@ -10596,6 +10704,18 @@ app.post('/api/super/orders/force-refund', requireSuperAdmin, async (req, res) =
     if (['refunded', 'partial_refunded', 'cancelled', 'canceled'].includes(order.status)) {
       return res.json({ error: '이미 환불·취소된 주문입니다' });
     }
+    if (order.api_order_id) {
+      const settled = await refundOnlyAfterSupplierConfirm(order, { notifyTg: true });
+      if (!settled?.ok || !settled?.refunded) {
+        return res.json({ error: '공급 취소가 확인된 뒤에만 환불합니다. 작업이 남아 있으면 환불하지 않습니다.' });
+      }
+      return res.json({
+        ok: true,
+        refundAmount: settled.result?.refundAmount || 0,
+        creditRefund: settled.result?.creditRefund || 0,
+        message: '공급 취소 확인 후 환불했습니다'
+      });
+    }
     const fin = await restoreRefundFinancials(order, 100, {
       reason: reason || `슈퍼 강제 환불 - ${id}`,
       adminId: req.session.userId
@@ -10610,7 +10730,7 @@ app.post('/api/super/orders/force-refund', requireSuperAdmin, async (req, res) =
       ok: true,
       refundAmount: fin.refundAmount,
       creditRefund: fin.creditRefund,
-      message: '강제 환불 완료 (Peakerr 취소 없이 크레딧·잔액 복구)'
+      message: '공급 미전송 주문만 즉시 환불했습니다'
     });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
