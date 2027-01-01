@@ -2625,14 +2625,14 @@ async function attachLiveOrderCounts(orders) {
       start = live;
       o.starts_count = start;
       await query(`UPDATE orders SET starts_count=$1 WHERE id=$2 AND status='processing'`, [start, o.id]).catch(() => null);
-    } else if (o.status === 'completed' && qty > 0 && start > 0 && liveHit.source !== 'stale') {
+    } else if (o.status === 'completed' && qty > 0 && start > 0) {
       const goal = start + qty;
       if (live >= goal) {
         if (rem !== 0) {
           o.remains = 0;
           await query(`UPDATE orders SET remains=0 WHERE id=$1 AND status='completed'`, [o.id]).catch(() => null);
         }
-      } else if (rem >= qty) {
+      } else if (rem >= qty && liveHit.source !== 'stale') {
         const left = Math.max(0, goal - live);
         o.status = 'processing';
         o.remains = left;
