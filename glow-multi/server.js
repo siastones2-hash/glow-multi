@@ -2625,6 +2625,19 @@ async function attachLiveOrderCounts(orders) {
       start = live;
       o.starts_count = start;
       await query(`UPDATE orders SET starts_count=$1 WHERE id=$2 AND status='processing'`, [start, o.id]).catch(() => null);
+    } else if (o.status === 'completed' && qty > 0 && start > 0 && liveHit.source !== 'stale') {
+      const goal = start + qty;
+      if (live >= goal) {
+        if (rem !== 0) {
+          o.remains = 0;
+          await query(`UPDATE orders SET remains=0 WHERE id=$1 AND status='completed'`, [o.id]).catch(() => null);
+        }
+      } else if (rem >= qty) {
+        const left = Math.max(0, goal - live);
+        o.status = 'processing';
+        o.remains = left;
+        await query(`UPDATE orders SET status='processing', remains=$1 WHERE id=$2 AND status='completed'`, [left, o.id]).catch(() => null);
+      }
     } else if (start <= 0 && qty > 0) {
       const delivered = rem < qty ? Math.max(0, qty - rem) : 0;
       start = Math.max(0, live - delivered);
@@ -7386,6 +7399,17 @@ async function autoRefundOrder(order, peakerrData, opts = {}) {
     
     if (status === 'completed') {
       newStatus = 'completed';
+      if (remains > 0 && isYoutubeViewOrder(order) && order.link) {
+        const live = await fetchYoutubeViewCount(order.link);
+        const startForGoal = startsCount > 0 ? startsCount : prevStart;
+        const goal = startForGoal + parseInt(order.qty || 0, 10);
+        if (live != null && startForGoal > 0 && live >= goal) {
+          remains = 0;
+        } else if (live != null && startForGoal > 0 && live < goal) {
+          newStatus = 'processing';
+          remains = Math.max(0, goal - live);
+        }
+      }
     } else if (status === 'canceled' || status === 'cancelled') {
       refundPercent = 100;
       newStatus = 'cancelled';
@@ -9821,7 +9845,7 @@ app.get('/api/services', async (req, res) => {
       const supplyPer1000 = origPer1000 * (1 + superMg / 100); // 공급가 (원가 + 슈퍼마진)
       
       // GLOW 판매가 = 공급가 × (1 + 글로벌 사이트마진) - 지인에게는 이게 "원가"
-      // 이그니트리스 본사 수익은 기존 상품 10%, 새 상품 20%.
+      // 이그니트리스 본사 수익은 주문된 기존 상품 10%, 미사용·새 상품 20%.
       const glowPricePer1000 = isDefaultSite
         ? supplyPer1000 * (1 + globalSiteMg / 100)
         : origPer1000 * partnerHqMultiplier(site, superMg, globalSiteMg, s);
