@@ -5478,10 +5478,28 @@ function formatSmmkingsImportantName(s, pl, typeKo) {
   if (/\breal\b/.test(low)) bits.push('리얼');
   if (/non[- ]?drop|no drop/.test(low)) bits.push('논드롭');
   if (peakerrServiceHasRefill(s) || /refill|guarantee/.test(low)) bits.push('보장');
-  if (/usa|united states|미국/.test(low)) bits.push('미국');
-  else if (/worldwide|global|글로벌/.test(low)) bits.push('글로벌');
+  const geoKo = preferredGeoLabelKo(preferredCatalogGeoFromRemote(s));
+  if (geoKo) bits.push(geoKo);
   const qual = bits.length ? ` — ${bits.join('·')}` : '';
   return `${plLabel} ${type}${qual}`.substring(0, 120);
+}
+
+function preferredGeoLabelKo(geo) {
+  return ({
+    korea: '한국', usa: '미국', japan: '일본', arab: '아랍', brazil: '브라질',
+    india: '인도', turkey: '터키', thailand: '태국', vietnam: '베트남',
+    nigeria: '나이지리아', global: '글로벌'
+  })[geo] || '';
+}
+
+function isLivePanelService(s) {
+  const low = `${s?.name || ''} ${s?.category || ''} ${s?.type || ''}`.toLowerCase();
+  return /\blive\b|livestream|live stream|concurrent|premiere|live viewer/.test(low);
+}
+
+function isCustomCommentPanelService(s) {
+  const low = `${s?.name || ''} ${s?.category || ''}`.toLowerCase();
+  return (/\bcustom\b/.test(low) && /comment/.test(low)) || /댓글\s*맞춤|맞춤\s*댓글/.test(low);
 }
 
 /** 연동 B — 한국 외 중요 HQ·리필 상품 (하루 소량) */
@@ -5505,6 +5523,11 @@ async function importSmmkingsImportantServices(opts = {}) {
     if (score < 140) continue;
     const full = `${s.name || ''} ${s.category || ''} ${s.type || ''}`;
     if (!hasImportQualitySignal(full, score)) continue;
+    if (isLivePanelService(s) || isCustomCommentPanelService(s)) continue;
+    const min = Math.max(1, parseInt(s.min, 10) || 10);
+    if (min >= 20000) continue;
+    const rate = parseFloat(s.rate || 0);
+    if (!(rate > 0) || rate > 50) continue;
     const pl = detectPlat(full);
     if (!SMMKINGS_KR_IMPORT_PLATFORMS.includes(pl)) continue;
     const typeKo = detectSmmkingsKoreaType(s);
@@ -6296,6 +6319,7 @@ async function ensurePreferredPanelYoutubeViews() {
   const kingsCands = [];
   for (const s of smmkingsCatalogCache.values()) {
     if (!isKingsYoutubeViewService(s)) continue;
+    if (isLivePanelService(s) || isCustomCommentPanelService(s)) continue;
     if (preferredCatalogGeoFromRemote(s) !== 'global') continue;
     const rate = parseFloat(s.rate || 0);
     if (!(rate > 0) || rate > 15) continue;
@@ -6338,6 +6362,7 @@ async function ensurePreferredPanelYoutubeViews() {
   const japCands = [];
   for (const s of japCatalogCache.values()) {
     if (!isJapYoutubeViewService(s)) continue;
+    if (isLivePanelService(s) || isCustomCommentPanelService(s)) continue;
     if (preferredCatalogGeoFromRemote(s) !== 'global') continue;
     const rate = parseFloat(s.rate || 0);
     if (!(rate > 0) || rate > 15) continue;
@@ -6407,7 +6432,8 @@ function preferredRemoteMatchesGap(s, provider, gap) {
   const typeKo = preferredRemoteTypeKo(s, provider);
   if (typeKo !== gap.bucket) return false;
   if (preferredCatalogGeoFromRemote(s) !== gap.geo) return false;
-  if (gap.bucket !== '라이브 시청자' && /\blive\b|livestream|live stream|concurrent|premiere/.test(low)) return false;
+  if (gap.bucket !== '라이브 시청자' && isLivePanelService(s)) return false;
+  if (isCustomCommentPanelService(s)) return false;
   const rate = parseFloat(s.rate || 0);
   const maxRate = /조회수/.test(gap.bucket) ? 15 : 50;
   if (!(rate > 0) || rate > maxRate) return false;
@@ -6528,6 +6554,7 @@ async function refreshPreferredProviderCatalog() {
   await pruneServiceCatalog({ maxPerPlatform: 28, notify: false }).catch(() => null);
   const views = await ensurePreferredPanelYoutubeViews().catch(e => ({ error: e.message, added: 0 }));
   const coverage = await ensurePreferredCoverageForSaleGaps().catch(e => ({ error: e.message, added: 0 }));
+  const cleaned = await hideUnsafePreferredListings().catch(e => ({ error: e.message, hidden: 0 }));
   await ensureIgnitrisYoutubeViews().catch(() => null);
   await restrictIgnitrisOnlyServices().catch(() => null);
   await syncActiveCatalogToPartnerSites().catch(() => null);
@@ -6537,8 +6564,46 @@ async function refreshPreferredProviderCatalog() {
     kings: kings.count || 0,
     jap: jap.count || 0,
     views,
-    coverage
+    coverage,
+    cleaned
   };
+}
+
+async function hideUnsafePreferredListings() {
+  if (!(await catalogPreferKingsJap())) return { skipped: true };
+  await ensureSmmkingsCatalogLoaded().catch(() => null);
+  await ensureJapCatalogLoaded().catch(() => null);
+  const rows = (await query(`
+    SELECT id, name, pl, api_id, min, provider FROM services
+    WHERE active=1 AND (id ~ '^ski_' OR id ~ '^jap[0-9]')
+  `)).rows;
+  let hidden = 0, renamed = 0;
+  for (const row of rows) {
+    const prov = normalizeProvider(row.provider);
+    const remote = prov === 'jap'
+      ? japCatalogCache.get(String(row.api_id || ''))
+      : smmkingsCatalogCache.get(String(row.api_id || ''));
+    if (!remote) continue;
+    const bucket = serviceOrderBucket(row);
+    const min = Math.max(parseInt(row.min, 10) || 0, parseInt(remote.min, 10) || 0);
+    if (isCustomCommentPanelService(remote) || (bucket !== '라이브 시청자' && isLivePanelService(remote)) || (/조회수/.test(bucket) && min >= 20000)) {
+      await hideServiceWithNote(row.id, '일반 주문에 맞지 않는 라이브·맞춤·대량 상품이라 잠시 숨겼습니다.');
+      hidden++;
+      continue;
+    }
+    const geo = preferredCatalogGeoFromRemote(remote);
+    const geoKo = preferredGeoLabelKo(geo);
+    if (geoKo && !String(row.name || '').includes(geoKo)) {
+      const typeKo = bucket && bucket !== '서비스' ? bucket : detectSmmkingsKoreaType(remote);
+      const name = prov === 'jap'
+        ? formatJapServiceName(remote, row.pl, typeKo)
+        : formatSmmkingsImportantName(remote, row.pl, typeKo);
+      await query(`UPDATE services SET name=$1 WHERE id=$2`, [name, row.id]);
+      renamed++;
+    }
+  }
+  if (hidden || renamed) console.log(`⭐ 우선 공급 정리: 숨김 ${hidden} · 이름 ${renamed}`);
+  return { hidden, renamed };
 }
 
 function filterPartnerServiceRows(rows) {
@@ -9417,6 +9482,7 @@ async function runDailyCatalogUpdate(opts = {}) {
     const pruned = await pruneServiceCatalog({ maxPerPlatform: 28, notify: false }).catch(e => ({ error: e.message, total: 0 }));
     if (preferKingsJap) await ensurePreferredPanelYoutubeViews().catch(e => console.log('우선 공급 유튜브 조회수 재연결:', e.message));
     if (preferKingsJap) await ensurePreferredCoverageForSaleGaps().catch(e => console.log('우선 공급 빈칸 재연결:', e.message));
+    if (preferKingsJap) await hideUnsafePreferredListings().catch(e => console.log('우선 공급 정리:', e.message));
     await deactivateUnreliableServices().catch(() => null);
     await hideStuckServicesWhenWorkingAltExists().catch(() => null);
     const partners = await syncActiveCatalogToPartnerSites();
