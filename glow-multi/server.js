@@ -6343,6 +6343,7 @@ async function refreshPreferredProviderCatalog() {
   const kings = await importSmmkingsImportantServices({ maxTotal: 24, maxPerBucket: 2 }).catch(e => ({ error: e.message, count: 0 }));
   const jap = await importJapServices({ maxTotal: 28, maxPerBucket: 2 }).catch(e => ({ error: e.message, count: 0 }));
   await capJapGeneralServices(28, 2).catch(() => null);
+  await pruneServiceCatalog({ maxPerPlatform: 28, notify: false }).catch(() => null);
   await ensurePreferredPanelYoutubeViews().catch(() => null);
   await ensureIgnitrisYoutubeViews().catch(() => null);
   await restrictIgnitrisOnlyServices().catch(() => null);
@@ -8985,11 +8986,13 @@ async function pruneServiceCatalog(opts = {}) {
   `);
   const protectedIds = new Set(protR.rows.map(r => r.sid));
 
+  const preferKingsJap = await catalogPreferKingsJap();
   const toDeactivate = new Map();
   const mark = (id, reason, name) => {
     if (protectedIds.has(id) || toDeactivate.has(id)) return;
     if (isIgnitrisOnlyServiceId(id)) return;
     if (isCuratedServiceId(id) && ['typeoverflow', 'overflow', 'autimport', 'namedup'].includes(reason)) return;
+    if (preferKingsJap && /^(sk|jap)/i.test(String(id || '')) && ['typeoverflow', 'overflow', 'autimport'].includes(reason)) return;
     toDeactivate.set(id, { reason, name });
   };
 
@@ -9221,6 +9224,7 @@ async function runDailyCatalogUpdate(opts = {}) {
     if (preferKingsJap) await ensurePreferredPanelYoutubeViews().catch(e => console.log('우선 공급 유튜브 조회수:', e.message));
 
     const pruned = await pruneServiceCatalog({ maxPerPlatform: 28, notify: false }).catch(e => ({ error: e.message, total: 0 }));
+    if (preferKingsJap) await ensurePreferredPanelYoutubeViews().catch(e => console.log('우선 공급 유튜브 조회수 재연결:', e.message));
     await deactivateUnreliableServices().catch(() => null);
     await hideStuckServicesWhenWorkingAltExists().catch(() => null);
     const partners = await syncActiveCatalogToPartnerSites();
