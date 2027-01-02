@@ -5675,11 +5675,11 @@ async function importJapServices(opts = {}) {
     WHERE COALESCE(provider,'peakerr')='jap' AND id ~ '^jap[0-9]'
   `);
   const existing = new Set(existingR.rows.map(r => String(r.api_id)));
-  const filledBuckets = new Set(
-    existingR.rows
-      .filter(r => Number(r.active) === 1)
-      .map(r => `${r.pl}:${serviceOrderBucket(r)}`)
-  );
+  const filledCounts = new Map();
+  for (const r of existingR.rows.filter(row => Number(row.active) === 1)) {
+    const key = `${r.pl}:${serviceOrderBucket(r)}`;
+    filledCounts.set(key, (filledCounts.get(key) || 0) + 1);
+  }
   const byBucket = new Map();
 
   for (const s of japCatalogCache.values()) {
@@ -5698,7 +5698,7 @@ async function importJapServices(opts = {}) {
     const rate = parseFloat(s.rate || 0);
     if (!(rate > 0) || rate > 50) continue;
     const key = `${pl}:${typeKo}`;
-    if (filledBuckets.has(key)) continue;
+    if ((filledCounts.get(key) || 0) >= maxPerBucket) continue;
     if (!byBucket.has(key)) byBucket.set(key, []);
     byBucket.get(key).push({ s, pl, typeKo, score, rate });
   }
@@ -5706,7 +5706,8 @@ async function importJapServices(opts = {}) {
   const picked = [];
   for (const list of byBucket.values()) {
     list.sort((a, b) => b.score - a.score || a.rate - b.rate);
-    picked.push(...list.slice(0, maxPerBucket));
+    const already = filledCounts.get(`${list[0].pl}:${list[0].typeKo}`) || 0;
+    picked.push(...list.slice(0, Math.max(0, maxPerBucket - already)));
   }
   const keepRank = (item) => {
     const i = JAP_KEEP_ORDER.indexOf(`${item.pl}:${item.typeKo}`);
@@ -5739,7 +5740,7 @@ async function importJapServices(opts = {}) {
     added.push({ id, name, pl: c.pl, apiId: String(s.service) });
   }
   if (added.length) console.log(`⭐ JAP 중요 상품 ${added.length}개 추가`);
-  const capped = await capJapGeneralServices(maxTotal);
+  const capped = await capJapGeneralServices(maxTotal, maxPerBucket);
   return { ok: true, added, count: added.length, catalog: japCatalogCache.size, capped };
 }
 
@@ -5752,7 +5753,7 @@ const JAP_KEEP_ORDER = [
   'youtube:공유', 'youtube:댓글', 'youtube:좋아요', 'youtube:팔로워'
 ];
 
-async function capJapGeneralServices(maxTotal = 16) {
+async function capJapGeneralServices(maxTotal = 16, maxPerBucket = 1) {
   const rows = (await query(`
     SELECT id, name, pl, rate, description, active, api_id, min, max FROM services
     WHERE id ~ '^jap[0-9]'
@@ -5774,7 +5775,9 @@ async function capJapGeneralServices(maxTotal = 16) {
       if (scoreDiff) return scoreDiff;
       return (parseFloat(a.rate) || 0) - (parseFloat(b.rate) || 0);
     });
-    winners.push({ ...list[0], bucketKey: key });
+    for (const row of list.slice(0, Math.max(1, maxPerBucket))) {
+      winners.push({ ...row, bucketKey: key });
+    }
   }
   const rank = (key) => {
     const i = JAP_KEEP_ORDER.indexOf(key);
@@ -6166,6 +6169,79 @@ function validateUrl(url, platform, svc = null) {
 }
 
 /** 지인 사이트: 검증된 시드 상품 우선, 자동등록(pk_)은 동일 종류 시드가 있으면 숨김 */
+const CATALOG_PREFER_KINGS_JAP_KEY = 'catalog_prefer_kings_jap';
+
+async function catalogPreferKingsJap() {
+  const v = await getGlobalSetting(CATALOG_PREFER_KINGS_JAP_KEY);
+  if (v == null || String(v).trim() === '') return true;
+  const s = String(v).trim().toLowerCase();
+  return !(s === '0' || s === 'false' || s === 'off');
+}
+
+function preferredProviderRank(svc) {
+  const p = serviceProvider(svc);
+  if (p === 'smmkings') return 0;
+  if (p === 'jap') return 1;
+  return 2;
+}
+
+function preferCatalogBucketKey(svc) {
+  const geo = serviceMarketGeoKey(svc) || 'global';
+  return `${svc.pl}:${serviceOrderBucket(svc)}:${geo}`;
+}
+
+function filterPreferKingsJapRows(rows) {
+  const preferred = new Set();
+  for (const s of rows || []) {
+    const p = serviceProvider(s);
+    if (p === 'smmkings' || p === 'jap') preferred.add(preferCatalogBucketKey(s));
+  }
+  return (rows || []).filter(s => {
+    if (serviceProvider(s) !== 'peakerr') return true;
+    return !preferred.has(preferCatalogBucketKey(s));
+  });
+}
+
+async function applyPreferredSaleCatalog(rows) {
+  if (!(await catalogPreferKingsJap())) return rows || [];
+  return filterPreferKingsJapRows(rows);
+}
+
+async function peakerrHiddenByPreferredAlt(svc, siteId) {
+  if (!svc || serviceProvider(svc) !== 'peakerr') return false;
+  if (!(await catalogPreferKingsJap())) return false;
+  const key = preferCatalogBucketKey(svc);
+  let rows;
+  if (siteId && siteId !== 'default') {
+    const r = await query(`
+      SELECT s.* FROM services s
+      INNER JOIN site_services ss ON s.id = ss.service_id
+      WHERE s.active=1 AND ss.site_id=$1 AND ss.active=1
+    `, [siteId]);
+    rows = r.rows.filter(s => siteMaySellService(siteId, s.id));
+  } else {
+    const r = await query(`SELECT * FROM services WHERE active=1 AND id !~ '^(iyv|ipv|jyv)[0-9]'`);
+    rows = r.rows;
+  }
+  return rows.some(s => {
+    const p = serviceProvider(s);
+    return (p === 'smmkings' || p === 'jap') && preferCatalogBucketKey(s) === key;
+  });
+}
+
+async function refreshPreferredProviderCatalog() {
+  if (!(await catalogPreferKingsJap())) return { skipped: true };
+  await setGlobalSetting(CATALOG_PREFER_KINGS_JAP_KEY, '1');
+  const korea = await importSmmkingsKoreaServices({ notify: false, maxPerBucket: 2 }).catch(e => ({ error: e.message, count: 0 }));
+  const kings = await importSmmkingsImportantServices({ maxTotal: 24, maxPerBucket: 2 }).catch(e => ({ error: e.message, count: 0 }));
+  const jap = await importJapServices({ maxTotal: 28, maxPerBucket: 2 }).catch(e => ({ error: e.message, count: 0 }));
+  await capJapGeneralServices(28, 2).catch(() => null);
+  await ensureIgnitrisYoutubeViews().catch(() => null);
+  await restrictIgnitrisOnlyServices().catch(() => null);
+  await syncActiveCatalogToPartnerSites().catch(() => null);
+  return { ok: true, korea: korea.count || 0, kings: kings.count || 0, jap: jap.count || 0 };
+}
+
 function filterPartnerServiceRows(rows) {
   const curatedBuckets = new Set(
     rows.filter(s => isCuratedServiceId(s.id)).map(serviceBucketKey)
@@ -9012,17 +9088,28 @@ async function runDailyCatalogUpdate(opts = {}) {
 
     await reconcileServiceCatalog({ notify: false });
 
-    const durable = await importDurablePeakerrServices({ maxTotal: 4 }).catch(e => ({ error: e.message, count: 0, added: [] }));
-    const hot = await importHotPeakerrServices({ maxPerPlatform: 2, minScore: 140 }).catch(e => ({ error: e.message, count: 0, added: [] }));
-    const korea = await importSmmkingsKoreaServices({ notify: false, maxPerBucket: 1 }).catch(e => ({ error: e.message, count: 0, added: [] }));
-    const kings = await importSmmkingsImportantServices({ maxTotal: 8, maxPerBucket: 1 }).catch(e => ({ error: e.message, count: 0, added: [] }));
-    const jap = await importJapServices({ maxTotal: 16, maxPerBucket: 1 }).catch(e => ({ error: e.message, count: 0, added: [] }));
-    const niche = await importNichePeakerrServices({ notify: false, maxNichePerPlatform: 2, maxBonusPerBucket: 1 }).catch(e => ({ error: e.message, count: 0, added: [] }));
-    const pin = await importKoreanAndPinterestServices({ notify: false }).catch(e => ({ error: e.message, count: 0, added: [] }));
-    const vn = await importVietnamInstagramTiktokServices({ notify: false, maxPerPlatform: 2 }).catch(e => ({ error: e.message, count: 0, added: [] }));
+    const preferKingsJap = await catalogPreferKingsJap();
+    const durable = preferKingsJap
+      ? { count: 0, added: [] }
+      : await importDurablePeakerrServices({ maxTotal: 4 }).catch(e => ({ error: e.message, count: 0, added: [] }));
+    const hot = preferKingsJap
+      ? { count: 0, added: [] }
+      : await importHotPeakerrServices({ maxPerPlatform: 2, minScore: 140 }).catch(e => ({ error: e.message, count: 0, added: [] }));
+    const korea = await importSmmkingsKoreaServices({ notify: false, maxPerBucket: preferKingsJap ? 2 : 1 }).catch(e => ({ error: e.message, count: 0, added: [] }));
+    const kings = await importSmmkingsImportantServices({ maxTotal: preferKingsJap ? 24 : 8, maxPerBucket: preferKingsJap ? 2 : 1 }).catch(e => ({ error: e.message, count: 0, added: [] }));
+    const jap = await importJapServices({ maxTotal: preferKingsJap ? 28 : 16, maxPerBucket: preferKingsJap ? 2 : 1 }).catch(e => ({ error: e.message, count: 0, added: [] }));
+    const niche = preferKingsJap
+      ? { count: 0, added: [] }
+      : await importNichePeakerrServices({ notify: false, maxNichePerPlatform: 2, maxBonusPerBucket: 1 }).catch(e => ({ error: e.message, count: 0, added: [] }));
+    const pin = preferKingsJap
+      ? { count: 0, added: [] }
+      : await importKoreanAndPinterestServices({ notify: false }).catch(e => ({ error: e.message, count: 0, added: [] }));
+    const vn = preferKingsJap
+      ? { count: 0, added: [] }
+      : await importVietnamInstagramTiktokServices({ notify: false, maxPerPlatform: 2 }).catch(e => ({ error: e.message, count: 0, added: [] }));
     await ensureIgnitrisYoutubeViews().catch(e => console.log('이그니트리스 유튜브 조회수:', e.message));
     await hideUnsellableJapListings().catch(e => console.log('JAP 정리:', e.message));
-    await capJapGeneralServices(16).catch(e => console.log('JAP 상한:', e.message));
+    await capJapGeneralServices(preferKingsJap ? 28 : 16, preferKingsJap ? 2 : 1).catch(e => console.log('JAP 상한:', e.message));
 
     const pruned = await pruneServiceCatalog({ maxPerPlatform: 28, notify: false }).catch(e => ({ error: e.message, total: 0 }));
     await deactivateUnreliableServices().catch(() => null);
@@ -9911,9 +9998,10 @@ app.get('/api/services', async (req, res) => {
       } else {
         serviceRows = serviceRows.filter(s => siteMaySellService(site.id, s.id));
       }
+      serviceRows = await applyPreferredSaleCatalog(serviceRows);
     } else {
       const allR = await query(`SELECT * FROM services WHERE active=1 AND id !~ '^(iyv|ipv|jyv)[0-9]' ORDER BY id`);
-      serviceRows = allR.rows;
+      serviceRows = await applyPreferredSaleCatalog(allR.rows);
     }
     const isSuperAdmin = svcPayload?.role === 'superadmin';
     const isPartner = req.session && req.session.role === 'partner';
@@ -9935,6 +10023,9 @@ app.get('/api/services', async (req, res) => {
       const oa = platformOrder[a.pl] || 50;
       const ob = platformOrder[b.pl] || 50;
       if (oa !== ob) return oa - ob;
+      const pa = preferredProviderRank(a);
+      const pb = preferredProviderRank(b);
+      if (pa !== pb) return pa - pb;
       return (a.id > b.id ? 1 : -1); // 같은 플랫폼 내에서는 id 순
     });
     
@@ -10036,6 +10127,10 @@ app.post('/api/orders/cart-check', requireAuth, async (req, res) => {
       const svc = await resolveOrderService(row.sid);
       if (!svc) { out.push({ ...row, error: '판매가 끝난 상품입니다. 장바구니에서 빼 주세요.' }); continue; }
       if (!siteMaySellService(req.siteId, svc.id)) { out.push({ ...row, error: '판매가 끝난 상품입니다. 장바구니에서 빼 주세요.' }); continue; }
+      if (await peakerrHiddenByPreferredAlt(svc, req.siteId)) {
+        out.push({ ...row, error: '이 상품은 잠시 판매하지 않습니다. 같은 종류의 다른 상품을 선택해주세요.' });
+        continue;
+      }
       row.name = svc.name;
       const linkNorm = normalizeOrderLink(String(it?.link || '').trim(), svc.pl);
       const urlCheck = validateUrl(linkNorm, svc.pl, svc);
@@ -10098,6 +10193,9 @@ app.post('/api/orders', requireAuth, async (req, res) => {
     const svc = await resolveOrderService(sid);
     if (!svc) return res.json({ error: '선택한 상품을 찾을 수 없습니다. 페이지를 새로고침(F5) 후 다시 선택해주세요.' });
     if (!siteMaySellService(req.siteId, svc.id)) return res.json({ error: '선택한 상품을 찾을 수 없습니다. 페이지를 새로고침(F5) 후 다시 선택해주세요.' });
+    if (await peakerrHiddenByPreferredAlt(svc, req.siteId)) {
+      return res.json({ error: '이 상품은 잠시 판매하지 않습니다. 같은 종류의 다른 상품을 선택해주세요.' });
+    }
     
     const linkNorm = normalizeOrderLink(link, svc.pl);
     const urlCheck = validateUrl(linkNorm, svc.pl, svc);
@@ -11119,7 +11217,8 @@ app.get('/api/admin/site-services', requireAdmin, async (req, res) => {
     `, [siteId]);
     
     // 🔒 지인 보호: Peakerr 원가(rate) 숨기고 GLOW 판매가를 "원가"로 노출
-    const hiddenServices = r.rows.map(s => {
+    const visibleRows = await applyPreferredSaleCatalog(r.rows);
+    const hiddenServices = visibleRows.map(s => {
       // GLOW 판매가 = 원가 × 슈퍼마진 × 글로벌사이트마진 (= 지인 입장의 "원가")
       const glowPricePer1000 = pricingCostRate(s, site) * ex * partnerHqMultiplier(site, superMg, globalSiteMg, s);
       const sellPer1000 = glowPricePer1000 * (1 + siteMg / 100);
@@ -11873,15 +11972,18 @@ app.post('/api/super/daily-catalog-update', requireSuperAdmin, async (req, res) 
 app.post('/api/super/import-jap', requireSuperAdmin, async (req, res) => {
   try {
     await hideUnsellableJapListings();
+    const preferKingsJap = await catalogPreferKingsJap();
+    const japCap = preferKingsJap ? 28 : 16;
+    const japPer = preferKingsJap ? 2 : 1;
     const general = await importJapServices({
-      maxTotal: Math.min(16, parseInt(req.body?.maxTotal, 10) || 16),
-      maxPerBucket: 1
+      maxTotal: Math.min(japCap, parseInt(req.body?.maxTotal, 10) || japCap),
+      maxPerBucket: japPer
     });
-    const capped = await capJapGeneralServices(16);
+    const capped = await capJapGeneralServices(japCap, japPer);
     const views = await ensureIgnitrisJapYoutubeViews();
     await pruneIgnitrisYoutubeViews().catch(() => null);
     await hideUnsellableJapListings();
-    await capJapGeneralServices(16);
+    await capJapGeneralServices(japCap, japPer);
     await restrictIgnitrisOnlyServices();
     await syncActiveCatalogToPartnerSites();
     const countR = await query(`
@@ -13785,7 +13887,9 @@ app.listen(PORT, async () => {
 
   // 🔄 상품 카탈로그 정리 (6시간마다 + 시작 시 1회 — 미작동·중복 제거)
   //    Render 무료 인스턴스는 잠들었다 깨면 타이머가 리셋되므로 시작 시 실행 필수
-  reconcileServiceCatalog({ notify: false }).catch(e => console.log('카탈로그 정리 초기 실행 오류:', e.message));
+  reconcileServiceCatalog({ notify: false })
+    .then(() => refreshPreferredProviderCatalog())
+    .catch(e => console.log('카탈로그 정리 초기 실행 오류:', e.message));
   setInterval(async () => {
     await reconcileServiceCatalog({ notify: false }).catch(e => console.log('카탈로그 정리 스케줄러 오류:', e.message));
   }, 6 * 60 * 60 * 1000);
