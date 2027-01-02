@@ -6378,7 +6378,15 @@ async function ensurePreferredPanelYoutubeViews() {
     added++;
   }
   if (added) console.log(`⭐ 우선 공급 유튜브 조회수 ${added}개 연결`);
-  return { added };
+  return {
+    added,
+    kingsCatalog: smmkingsCatalogCache.size,
+    japCatalog: japCatalogCache.size,
+    kingsCands: kingsCands.length,
+    japCands: japCands.length,
+    kingsTop: kingsCands.slice(0, 3).map(c => String(c.s.service)),
+    japTop: japCands.slice(0, 3).map(c => String(c.s.service))
+  };
 }
 
 function preferredRemoteTypeKo(s, provider) {
@@ -6518,12 +6526,19 @@ async function refreshPreferredProviderCatalog() {
   const jap = await importJapServices({ maxTotal: 28, maxPerBucket: 2 }).catch(e => ({ error: e.message, count: 0 }));
   await capJapGeneralServices(28, 2).catch(() => null);
   await pruneServiceCatalog({ maxPerPlatform: 28, notify: false }).catch(() => null);
-  await ensurePreferredPanelYoutubeViews().catch(() => null);
-  await ensurePreferredCoverageForSaleGaps().catch(() => null);
+  const views = await ensurePreferredPanelYoutubeViews().catch(e => ({ error: e.message, added: 0 }));
+  const coverage = await ensurePreferredCoverageForSaleGaps().catch(e => ({ error: e.message, added: 0 }));
   await ensureIgnitrisYoutubeViews().catch(() => null);
   await restrictIgnitrisOnlyServices().catch(() => null);
   await syncActiveCatalogToPartnerSites().catch(() => null);
-  return { ok: true, korea: korea.count || 0, kings: kings.count || 0, jap: jap.count || 0 };
+  return {
+    ok: true,
+    korea: korea.count || 0,
+    kings: kings.count || 0,
+    jap: jap.count || 0,
+    views,
+    coverage
+  };
 }
 
 function filterPartnerServiceRows(rows) {
@@ -12250,6 +12265,22 @@ app.post('/api/super/sync-services', requireSuperAdmin, async (req, res) => {
     reconcileServiceCatalog({ notify: true }).catch(e => console.log(e));
     res.json({ ok: true, message: '상품 정리·동기화를 시작했습니다. 미작동·중복 상품은 숨기고 작동 상품만 남깁니다.' });
   } catch(e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post('/api/super/prefer-catalog-refresh', requireSuperAdmin, async (req, res) => {
+  try {
+    const result = await refreshPreferredProviderCatalog();
+    const glowR = await query(`
+      SELECT
+        COUNT(*) FILTER (WHERE active=1 AND id !~ '^(iyv|ipv|jyv)[0-9]')::int AS public_active,
+        COUNT(*) FILTER (WHERE active=1 AND COALESCE(provider,'peakerr')='smmkings' AND id !~ '^(iyv|ipv|jyv)[0-9]')::int AS kings,
+        COUNT(*) FILTER (WHERE active=1 AND COALESCE(provider,'peakerr')='jap' AND id !~ '^(iyv|ipv|jyv)[0-9]')::int AS jap,
+        COUNT(*) FILTER (WHERE active=1 AND COALESCE(provider,'peakerr')='peakerr' AND id !~ '^(iyv|ipv|jyv)[0-9]')::int AS peakerr,
+        COUNT(*) FILTER (WHERE active=1 AND pl='youtube' AND name LIKE '%조회수%' AND id ~ '^(ski_|jap)')::int AS preferred_yt_views
+      FROM services
+    `);
+    res.json({ ok: true, result, counts: glowR.rows[0] || {} });
+  } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
 app.post('/api/super/daily-catalog-update', requireSuperAdmin, async (req, res) => {
