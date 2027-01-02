@@ -5761,6 +5761,7 @@ async function capJapGeneralServices(maxTotal = 16, maxPerBucket = 1) {
   await ensureJapCatalogLoaded().catch(() => null);
   const byBucket = new Map();
   for (const row of rows) {
+    if (String(row.pl || '') === 'youtube' && /조회수/.test(serviceOrderBucket(row))) continue;
     const remote = japCatalogCache.get(String(row.api_id || ''));
     if (!isJapSellableService(remote || row)) continue;
     if (remote && (japNamePlatform(remote) !== String(row.pl || '') || japNameTypeKo(remote) !== serviceOrderBucket(row))) continue;
@@ -5793,7 +5794,11 @@ async function capJapGeneralServices(maxTotal = 16, maxPerBucket = 1) {
     `, [row.id]);
     await linkServiceToAllSites(row.id);
   }
-  const hide = rows.filter(r => !keep.has(r.id)).map(r => r.id);
+  const hide = rows.filter(r => {
+    if (keep.has(r.id)) return false;
+    if (String(r.pl || '') === 'youtube' && /조회수/.test(serviceOrderBucket(r))) return false;
+    return true;
+  }).map(r => r.id);
   if (hide.length) {
     await query(`
       UPDATE services SET active=0,
@@ -6185,9 +6190,13 @@ function preferredProviderRank(svc) {
   return 2;
 }
 
-function preferCatalogBucketKey(svc) {
+function preferCatalogGeo(svc) {
   const geo = serviceMarketGeoKey(svc) || 'global';
-  return `${svc.pl}:${serviceOrderBucket(svc)}:${geo}`;
+  return (geo === 'other' || geo === 'global') ? 'global' : geo;
+}
+
+function preferCatalogBucketKey(svc) {
+  return `${svc.pl}:${serviceOrderBucket(svc)}:${preferCatalogGeo(svc)}`;
 }
 
 function filterPreferKingsJapRows(rows) {
@@ -6229,6 +6238,104 @@ async function peakerrHiddenByPreferredAlt(svc, siteId) {
   });
 }
 
+async function ensurePreferredPanelYoutubeViews() {
+  if (!(await catalogPreferKingsJap())) return { skipped: true };
+  let added = 0;
+  const existingPublic = new Set(
+    (await query(`SELECT id, api_id, provider FROM services WHERE api_id IS NOT NULL AND TRIM(api_id) <> ''`))
+      .rows
+      .filter(r => !isIgnitrisOnlyServiceId(r.id))
+      .map(r => `${normalizeProvider(r.provider)}:${r.api_id}`)
+  );
+
+  await ensureSmmkingsCatalogLoaded().catch(() => null);
+  const kingsCands = [];
+  for (const s of smmkingsCatalogCache.values()) {
+    if (!isKingsYoutubeViewService(s)) continue;
+    const geo = detectMarketGeoKey(`${s.name || ''} ${s.category || ''}`);
+    if (geo !== 'global' && geo !== 'other') continue;
+    const rate = parseFloat(s.rate || 0);
+    if (!(rate > 0) || rate > 15) continue;
+    const min = Math.max(1, parseInt(s.min, 10) || 10);
+    if (min >= 20000) continue;
+    const score = scorePeakerrService(s);
+    if (score < 40) continue;
+    kingsCands.push({ s, rate, score });
+  }
+  kingsCands.sort((a, b) => b.score - a.score || a.rate - b.rate);
+  const marginMult = await getDefaultSellMarginMult();
+  for (const c of kingsCands.slice(0, 3)) {
+    const apiId = String(c.s.service);
+    if (existingPublic.has(`smmkings:${apiId}`)) continue;
+    const id = `ski_${apiId}`;
+    const typeKo = /shorts|쇼츠/i.test(`${c.s.name || ''} ${c.s.category || ''}`) ? '쇼츠 조회수' : '조회수';
+    const name = `YouTube ${typeKo} — 글로벌 (HQ·보장)`;
+    const targetMult = await smmkingsTargetMultForCost(c.rate);
+    const rate = await glowRateForTargetMultiple(c.rate, marginMult, targetMult);
+    await query(`
+      INSERT INTO services(id,name,pl,rate,min,max,description,api_id,active,refill_guaranteed,provider)
+      VALUES($1,$2,'youtube',$3,$4,$5,$6,$7,1,$8,'smmkings')
+      ON CONFLICT(id) DO UPDATE SET
+        name=EXCLUDED.name, rate=EXCLUDED.rate, min=EXCLUDED.min, max=EXCLUDED.max,
+        description=EXCLUDED.description, api_id=EXCLUDED.api_id, active=1,
+        refill_guaranteed=EXCLUDED.refill_guaranteed, provider='smmkings',
+        inactive_note='', replace_service_id=NULL
+    `, [
+      id, name, rate,
+      Math.max(1, parseInt(c.s.min, 10) || 10),
+      parseInt(c.s.max, 10) || 1000000,
+      'YouTube 조회수 상품입니다. 공개 영상 링크를 넣고 주문하면 됩니다.',
+      apiId, peakerrServiceHasRefill(c.s) ? 1 : 0
+    ]);
+    await linkServiceToAllSites(id);
+    existingPublic.add(`smmkings:${apiId}`);
+    added++;
+  }
+
+  await ensureJapCatalogLoaded().catch(() => null);
+  const japCands = [];
+  for (const s of japCatalogCache.values()) {
+    if (!isJapYoutubeViewService(s)) continue;
+    const geo = detectMarketGeoKey(`${s.name || ''} ${s.category || ''}`);
+    if (geo !== 'global' && geo !== 'other') continue;
+    const rate = parseFloat(s.rate || 0);
+    if (!(rate > 0) || rate > 15) continue;
+    const min = Math.max(1, parseInt(s.min, 10) || 10);
+    if (min >= 20000) continue;
+    const score = scorePeakerrService(s);
+    if (score < 40) continue;
+    japCands.push({ s, rate, score });
+  }
+  japCands.sort((a, b) => b.score - a.score || a.rate - b.rate);
+  for (const c of japCands.slice(0, 3)) {
+    const apiId = String(c.s.service);
+    if (existingPublic.has(`jap:${apiId}`)) continue;
+    const id = `jap${apiId}`;
+    const typeKo = /shorts|쇼츠/i.test(`${c.s.name || ''} ${c.s.category || ''}`) ? '쇼츠 조회수' : '조회수';
+    const name = formatJapServiceName(c.s, 'youtube', typeKo);
+    await query(`
+      INSERT INTO services(id,name,pl,rate,min,max,description,api_id,active,refill_guaranteed,provider)
+      VALUES($1,$2,'youtube',$3,$4,$5,$6,$7,1,$8,'jap')
+      ON CONFLICT(id) DO UPDATE SET
+        name=EXCLUDED.name, rate=EXCLUDED.rate, min=EXCLUDED.min, max=EXCLUDED.max,
+        description=EXCLUDED.description, api_id=EXCLUDED.api_id, active=1,
+        refill_guaranteed=EXCLUDED.refill_guaranteed, provider='jap',
+        inactive_note='', replace_service_id=NULL
+    `, [
+      id, name, c.rate,
+      Math.max(1, parseInt(c.s.min, 10) || 10),
+      parseInt(c.s.max, 10) || 1000000,
+      'YouTube 조회수 상품입니다. 공개 영상 링크를 넣고 주문하면 됩니다.',
+      apiId, (c.s.refill || /refill|guarantee|lifetime|non[- ]?drop/i.test(`${c.s.name || ''}`)) ? 1 : 0
+    ]);
+    await linkServiceToAllSites(id);
+    existingPublic.add(`jap:${apiId}`);
+    added++;
+  }
+  if (added) console.log(`⭐ 우선 공급 유튜브 조회수 ${added}개 추가`);
+  return { added };
+}
+
 async function refreshPreferredProviderCatalog() {
   if (!(await catalogPreferKingsJap())) return { skipped: true };
   await setGlobalSetting(CATALOG_PREFER_KINGS_JAP_KEY, '1');
@@ -6236,6 +6343,7 @@ async function refreshPreferredProviderCatalog() {
   const kings = await importSmmkingsImportantServices({ maxTotal: 24, maxPerBucket: 2 }).catch(e => ({ error: e.message, count: 0 }));
   const jap = await importJapServices({ maxTotal: 28, maxPerBucket: 2 }).catch(e => ({ error: e.message, count: 0 }));
   await capJapGeneralServices(28, 2).catch(() => null);
+  await ensurePreferredPanelYoutubeViews().catch(() => null);
   await ensureIgnitrisYoutubeViews().catch(() => null);
   await restrictIgnitrisOnlyServices().catch(() => null);
   await syncActiveCatalogToPartnerSites().catch(() => null);
@@ -9110,6 +9218,7 @@ async function runDailyCatalogUpdate(opts = {}) {
     await ensureIgnitrisYoutubeViews().catch(e => console.log('이그니트리스 유튜브 조회수:', e.message));
     await hideUnsellableJapListings().catch(e => console.log('JAP 정리:', e.message));
     await capJapGeneralServices(preferKingsJap ? 28 : 16, preferKingsJap ? 2 : 1).catch(e => console.log('JAP 상한:', e.message));
+    if (preferKingsJap) await ensurePreferredPanelYoutubeViews().catch(e => console.log('우선 공급 유튜브 조회수:', e.message));
 
     const pruned = await pruneServiceCatalog({ maxPerPlatform: 28, notify: false }).catch(e => ({ error: e.message, total: 0 }));
     await deactivateUnreliableServices().catch(() => null);
